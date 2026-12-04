@@ -205,6 +205,38 @@ func TestPdml1(t *testing.T) {
 	assert.Equal(t, 13, len(tree.Children_[0].Children_))
 }
 
+func TestPdmlDecoupledHelpers(t *testing.T) {
+	exp := make(ExpandedPaths, 0)
+	tree := DecodePacket([]byte(p1))
+	assert.NotNil(t, tree)
+	tree.MakeParentLinks(&exp)
+
+	tcpIdx := tree.TCPStreamIndex()
+	assert.False(t, tcpIdx.IsNone())
+	assert.Equal(t, 0, tcpIdx.Val())
+	assert.True(t, tree.UDPStreamIndex().IsNone())
+
+	// Byte offset 72 is inside inner eth/ip/tcp; ExpandForByte skips child 0 (frame).
+	path, leaf := tree.ExpandForByte(72)
+	assert.NotEmpty(t, path)
+	assert.NotNil(t, leaf)
+	assert.Equal(t, leaf, tree.SubtreeAtIndices(path))
+	assert.Nil(t, tree.SubtreeAtIndices([]int{999}))
+
+	layers := tree.HexLayers(72, false)
+	assert.NotEmpty(t, layers)
+	assert.Equal(t, HexLayerProto, layers[0].Kind)
+
+	// Guard against SetCollapsed when ExpandedFields is nil.
+	detached := DecodePacket([]byte(p1))
+	detached.SetCollapsed(false)
+	assert.False(t, detached.IsCollapsed())
+
+	detached.ExpandByIndices([]int{1, 0})
+	assert.True(t, detached.Expanded)
+	assert.True(t, detached.Children_[1].Expanded)
+}
+
 //======================================================================
 // Local Variables:
 // mode: Go

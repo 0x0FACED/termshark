@@ -91,13 +91,13 @@ type IConvsCallbacks interface {
 }
 
 func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
+	c.convsCtx, c.convsCancelFn = context.WithCancel(c.mainCtx)
 	termshark.TrackedGo(func() {
 		c.loadConvAsync(pcap, convs, filter, abs, resolve, runner, cb)
 	}, Goroutinewg)
 }
 
 func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
-	c.convsCtx, c.convsCancelFn = context.WithCancel(c.mainCtx)
 
 	var monWg sync.WaitGroup
 	success := false

@@ -70,6 +70,10 @@ func (w *Widget) UserInput(ev interface{}, size gowid.IRenderSize, focus gowid.S
 	return gowid.CopyModeUserInput(w, ev, size, focus, app)
 }
 
+type PDMLNode interface {
+	PDMLModel() *pdmltree.Model
+}
+
 func (w *Widget) Clips(app gowid.IApp) []gowid.ICopyResult {
 	walker := w.Walker().(tree.ITreeWalker)
 	pos := walker.Focus().(tree.IPos)
@@ -83,7 +87,7 @@ func (w *Widget) Clips(app gowid.IApp) []gowid.ICopyResult {
 	}
 
 	tr := npos.GetSubStructure(walker.Tree())
-	ptr := tr.(*pdmltree.Model)
+	ptr := tr.(PDMLNode).PDMLModel()
 
 	atts := make([]string, 0)
 	atts = append(atts, string(ptr.NodeName))

@@ -724,7 +724,7 @@ func makeStructNodeDecoration(pos tree.IPos, tr tree.IModel, wmaker tree.IWidget
 		},
 	)
 
-	ct, ok := tr.(*pdmltree.Model)
+	ct, ok := tr.(*gowidPdmlModel)
 	if !ok {
 		panic(errors.WithStack(gowid.WithKVs(termshark.BadState, map[string]interface{}{"tree": tr})))
 	}
@@ -866,9 +866,9 @@ func makeStructNodeWidget(pos tree.IPos, tr tree.IModel) gowid.IWidget {
 	pdmlMenuButton := button.NewBare(text.New("[=]"))
 	pdmlMenuButtonSite := menu.NewSite(menu.SiteOptions{YOffset: 1})
 	pdmlMenuButton.OnClick(gowid.MakeWidgetCallback("cb", func(app gowid.IApp, w gowid.IWidget) {
-		curColumnFilter = tr.(*pdmltree.Model).Name
-		curColumnFilterValue = tr.(*pdmltree.Model).Show
-		curColumnFilterName = tr.(*pdmltree.Model).UiName
+		curColumnFilter = tr.(*gowidPdmlModel).Name
+		curColumnFilterValue = tr.(*gowidPdmlModel).Show
+		curColumnFilterName = tr.(*gowidPdmlModel).UiName
 		pdmlFilterMenu := makePdmlFilterMenu(curColumnFilter, curColumnFilterValue)
 		multiMenu1Opener.OpenMenu(pdmlFilterMenu, pdmlMenuButtonSite, app)
 	}))
@@ -2624,35 +2624,9 @@ func setPacketListWidgets(psml iPsmlInfo, app gowid.IApp) {
 func expandStructWidgetAtPosition(row int, pos int, app gowid.IApp) {
 	if curPacketStructWidget != nil {
 		walker := curPacketStructWidget.Walker().(*noroot.Walker)
-		curTree := walker.Tree().(*pdmltree.Model)
+		curTree := walker.Tree().(*gowidPdmlModel).PDMLModel()
 
-		finalPos := make([]int, 0)
-
-		// hack accounts for the fact we always skip the first two nodes in the pdml tree but
-		// only at the first level
-		hack := 1
-	Out:
-		for {
-			chosenIdx := -1
-			var chosenTree *pdmltree.Model
-			for i, ch := range curTree.Children_[hack:] {
-				// Save the current best one - but keep going. The pdml does not necessarily present them sorted
-				// by position. So we might need to skip one to find the best fit.
-				if ch.Pos <= pos && pos < ch.Pos+ch.Size {
-					chosenTree = ch
-					chosenIdx = i
-				}
-			}
-			if chosenTree != nil {
-				chosenTree.SetCollapsed(app, false)
-				finalPos = append(finalPos, chosenIdx+hack)
-				curTree = chosenTree
-				hack = 0
-			} else {
-				// didn't find any
-				break Out
-			}
-		}
+		finalPos, _ := curTree.ExpandForByte(pos)
 		if len(finalPos) > 0 {
 			curStructPosition = tree.NewPosExt(finalPos)
 			// this is to account for the fact that noRootWalker returns the next widget
@@ -2674,7 +2648,7 @@ func updateCurrentPdmlPosition(tr tree.IModel) {
 func updateCurrentPdmlPositionFrom(tr tree.IModel, pos tree.IPos) {
 	treeAtCurPos := pos.GetSubStructure(tr)
 	// Save [/, tcp, tcp.srcport] - so we can apply if user moves in packet list
-	curPdmlPosition = treeAtCurPos.(*pdmltree.Model).PathToRoot()
+	curPdmlPosition = treeAtCurPos.(*gowidPdmlModel).PDMLModel().PathToRoot()
 }
 
 func getLayersFromStructWidget(row int, pos int) []hexdumper2.LayerStyler {
@@ -2682,7 +2656,7 @@ func getLayersFromStructWidget(row int, pos int) []hexdumper2.LayerStyler {
 
 	model := getCurrentStructModel(row)
 	if model != nil {
-		layers = model.HexLayers(pos, false)
+		layers = pdmlHexLayers(model, pos, false)
 	}
 
 	return layers
@@ -2798,10 +2772,11 @@ func getStructWidgetToDisplay(row int, app gowid.IApp) gowid.IWidget {
 		model.ApplyExpandedPaths(&curExpandedStructNodes)
 		model.Expanded = true
 
+		gmodel := wrapGowidPdml(model)
 		var pos tree.IPos = tree.NewPos()
-		pos = tree.NextPosition(pos, model) // Start ahead by one, then never go back
+		pos = tree.NextPosition(pos, gmodel) // Start ahead by one, then never go back
 
-		rwalker := tree.NewWalker(model, pos,
+		rwalker := tree.NewWalker(gmodel, pos,
 			tree.NewCachingMaker(tree.WidgetMakerFunction(makeStructNodeWidget)),
 			tree.NewCachingDecorator(tree.DecoratorFunction(makeStructNodeDecoration)))
 		// Without the caching layer, clicking on a button has no effect
@@ -2816,12 +2791,12 @@ func getStructWidgetToDisplay(row int, app gowid.IApp) gowid.IWidget {
 			newhex := getHexWidgetToDisplay(row)
 			if newhex != nil {
 
-				newtree := twalker.Tree().(*pdmltree.Model)
+				newtree := twalker.Tree().(*gowidPdmlModel).PDMLModel()
 				newpos := twalker.Focus().(tree.IPos)
 
-				expTree := (*pdmltree.ExpandedModel)(twalker.Tree().(*pdmltree.Model))
+				expTree := (*gowidPdmlExpandedModel)(newtree)
 
-				leaf := newpos.GetSubStructure(expTree).(*pdmltree.ExpandedModel)
+				leaf := newpos.GetSubStructure(expTree).(*gowidPdmlExpandedModel)
 
 				coverWholePacket := false
 
@@ -2835,7 +2810,7 @@ func getStructWidgetToDisplay(row int, app gowid.IApp) gowid.IWidget {
 					coverWholePacket = true
 				}
 
-				newLayers := newtree.HexLayers(leaf.Pos, coverWholePacket)
+				newLayers := pdmlHexLayers(newtree, leaf.Pos, coverWholePacket)
 				if len(newLayers) > 0 {
 					newhex.SetLayers(newLayers, app)
 
@@ -2883,14 +2858,14 @@ func getStructWidgetToDisplay(row int, app gowid.IApp) gowid.IWidget {
 			// I don't find it because I find the candidate focus widget using the list of integer indices.
 
 			curPos := curStructPosition // e.g. [0, 2, 1]
-			expTree := (*pdmltree.ExpandedModel)(walker.Tree().(*pdmltree.Model))
+			expTree := (*gowidPdmlExpandedModel)(walker.Tree().(*gowidPdmlModel).PDMLModel())
 			treeAtCurPos := curPos.GetSubStructure(expTree) // e.g. the TCP *pdmltree.Model
 			if treeAtCurPos != nil {
 				// If curSearchPosition != nil, it means out saved path will definitely be a hit in this
 				// struct, so we are guaranteed to be able to apply it to the current tree walker. If
 				// curSearchPosition == nil, it means we try our best to apply the previous position to
 				// the current struct, knowing that the packet structure might be different.
-				if curSearchPosition != nil || deep.Equal(curPdmlPosition, (*pdmltree.Model)(treeAtCurPos.(*pdmltree.ExpandedModel)).PathToRoot()) == nil {
+				if curSearchPosition != nil || deep.Equal(curPdmlPosition, treeAtCurPos.(*gowidPdmlExpandedModel).PDMLModel().PathToRoot()) == nil {
 					// if the newly selected struct has a node at [0, 2, 1] and it maps to tcp.srcport via the same path,
 					// set the focus widget of the new struct i.e. which leaf has focus
 					walker.SetFocus(curPos, app)

@@ -590,6 +590,23 @@ func (c *PacketLoader) LoadInterfaces(psrcs []IPacketSource, captureFilter strin
 	return c.loadInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb)
 }
 
+// RestartInterfaces stops any active loads/captures and starts a fresh live capture
+// once existing loaders have finished unwinding.
+func (c *PacketLoader) RestartInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}) {
+	c.stopLoadIface()
+	c.stopTail()
+	c.stopLoadPsml()
+	c.stopLoadPdml()
+
+	OpsChan <- func() {
+		c.Renew()
+		handleClear(NoneCode, cb)
+		if err := c.LoadInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb); err != nil {
+			HandleError(NoneCode, err, cb)
+		}
+	}
+}
+
 func (c *ParentLoader) loadPsmlForInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}) error {
 	// It's a temporary unique file, and no processes are started yet, so either
 	// (a) it doesn't exist, OR
@@ -1886,6 +1903,10 @@ func (p *PsmlLoader) PsmlHeaders() []string {
 
 func (p *PsmlLoader) PsmlColors() []PacketColors {
 	return p.packetPsmlColors
+}
+
+func (p *PsmlLoader) PsmlFrameNumbers() []int {
+	return p.packetFrameNumbers
 }
 
 func (p *PsmlLoader) PsmlAverageLengths() []OptionalInt {

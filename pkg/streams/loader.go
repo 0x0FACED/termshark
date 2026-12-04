@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
@@ -54,6 +55,7 @@ type Loader struct {
 	cmds ILoaderCmds
 
 	SuppressErrors bool // if true, don't report process errors e.g. at shutdown
+	suppressErrors atomic.Bool
 
 	mainCtx      context.Context // cancelling this cancels the dependent contexts
 	mainCancelFn context.CancelFunc
@@ -79,7 +81,7 @@ func NewLoader(cmds ILoaderCmds, ctx context.Context) *Loader {
 // Called by user to cancel a stream reassembly op. Stops both processes straight away.
 // Note that typically, the indexer will be further behind.
 func (c *Loader) StopLoad() {
-	c.SuppressErrors = true
+	c.suppressErrors.Store(true)
 	if c.streamCancelFn != nil {
 		c.streamCancelFn()
 	}
@@ -101,7 +103,9 @@ type IIndexerCallbacks interface {
 }
 
 func (c *Loader) StartLoad(pcap string, proto string, idx int, runner pcap.IMainRunner, cb IIndexerCallbacks) {
-	c.SuppressErrors = false
+	c.suppressErrors.Store(false)
+	c.streamCtx, c.streamCancelFn = context.WithCancel(c.mainCtx)
+	c.indexerCtx, c.indexerCancelFn = context.WithCancel(c.mainCtx)
 
 	termshark.TrackedGo(func() {
 		c.loadStreamReassemblyAsync(pcap, proto, idx, runner, cb)
@@ -118,8 +122,6 @@ type ISavedData interface {
 }
 
 func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, runner pcap.IMainRunner, cb interface{}) {
-	c.streamCtx, c.streamCancelFn = context.WithCancel(c.mainCtx)
-
 	var monWg sync.WaitGroup
 	defer func() {
 		monWg.Wait()
@@ -163,7 +165,7 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 			select {
 			case err = <-termChan:
 				state = pcap.Terminated
-				if !c.SuppressErrors && !streamAborted && err != nil {
+				if !c.SuppressErrors && !c.suppressErrors.Load() && !streamAborted && err != nil {
 					pcap.HandleError(pcap.StreamCode, pcap.MakeUsefulError(c.streamCmd, err), cb)
 				}
 
@@ -253,8 +255,6 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 		}
 	}()
 
-	c.indexerCtx, c.indexerCancelFn = context.WithCancel(c.mainCtx)
-
 	c.indexerCmd = c.cmds.Indexer(pcapf, proto, idx)
 
 	streamOut, err := c.indexerCmd.StdoutReader()
@@ -288,7 +288,7 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 			select {
 			case err = <-procWaitChan:
 				state = pcap.Terminated
-				if !c.SuppressErrors && err != nil {
+				if !c.SuppressErrors && !c.suppressErrors.Load() && err != nil {
 					pcap.HandleError(pcap.StreamCode, pcap.MakeUsefulError(c.indexerCmd, err), cb)
 				}
 				closeOut()

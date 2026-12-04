@@ -148,7 +148,7 @@ Loop:
 			break Loop
 		}
 
-		expModel := (*pdmltree.ExpandedModel)(model)
+		expModel := (*gowidPdmlExpandedModel)(model)
 
 		w.term = term
 
@@ -228,18 +228,18 @@ func (s *StructSearchCallbacks) SearchPacketsResult(res search.Result, app gowid
 
 		curSearchPosition = structRes.TreePos.(*tree.TreePos)
 
-		subIModel := structRes.TreePos.GetSubStructure((*pdmltree.ExpandedModel)(structRes.Model))
-		expSubModel := subIModel.(*pdmltree.ExpandedModel)
-		subModel := (*pdmltree.Model)(expSubModel)
+		subIModel := structRes.TreePos.GetSubStructure((*gowidPdmlExpandedModel)(structRes.Model))
+		expSubModel := subIModel.(*gowidPdmlExpandedModel)
+		subModel := expSubModel.PDMLModel()
 
 		structRes.Model.MakeParentLinks(&curExpandedStructNodes)
-		subModel.SetCollapsed(app, false)
+		subModel.SetCollapsed(false)
 
-		expRootModel := (*pdmltree.ExpandedModel)(structRes.Model)
+		expRootModel := (*gowidPdmlExpandedModel)(structRes.Model)
 
 		treeAtCurPos := curSearchPosition.GetSubStructure(expRootModel)
 		// Save [/, tcp, tcp.srcport] - so we can apply if user moves in packet list
-		curPdmlPosition = (*pdmltree.Model)(treeAtCurPos.(*pdmltree.ExpandedModel)).PathToRoot()
+		curPdmlPosition = treeAtCurPos.(*gowidPdmlExpandedModel).PDMLModel().PathToRoot()
 
 		//========================================
 

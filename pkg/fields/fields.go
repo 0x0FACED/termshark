@@ -332,7 +332,9 @@ func (t *TSharkFields) Completions(prefix string, cb IPrefixCompleterCallback) {
 	res := make([]string, 0, 100)
 
 	t.once.Do(func() {
-		err = t.Init()
+		if t.ser == nil {
+			err = t.Init()
+		}
 	})
 
 	if err != nil {

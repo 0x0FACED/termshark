@@ -34,6 +34,7 @@ import (
 	"github.com/0x0FACED/termshark/v2/pkg/tailfile"
 	"github.com/0x0FACED/termshark/v2/pkg/tty"
 	"github.com/0x0FACED/termshark/v2/ui"
+	"github.com/0x0FACED/termshark/v2/ui/btui"
 	"github.com/0x0FACED/termshark/v2/widgets/filter"
 	"github.com/0x0FACED/termshark/v2/widgets/wormhole"
 	"github.com/gdamore/tcell/v2"
@@ -154,7 +155,7 @@ func cmain() int {
 
 	err := profiles.ReadDefaultConfig(dirs[0].Path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, fmt.Sprintf("%s\n", err.Error()))
+		fmt.Fprintf(os.Stderr, "%s\n", err.Error())
 	}
 
 	// Used to determine if we should run tshark instead e.g. stdout is not a tty
@@ -225,7 +226,7 @@ func cmain() int {
 
 		tsharkBin, kverr := termshark.TSharkPath()
 		if kverr != nil {
-			fmt.Fprintf(os.Stderr, kverr.KeyVals["msg"].(string))
+			fmt.Fprint(os.Stderr, kverr.KeyVals["msg"])
 			return 1
 		}
 
@@ -289,7 +290,7 @@ func cmain() int {
 		ui.WriteVersion(tmFlags, os.Stdout)
 		if len(opts.Version) > 1 {
 			if tsharkBin, kverr := termshark.TSharkPath(); kverr != nil {
-				fmt.Fprintf(os.Stderr, kverr.KeyVals["msg"].(string))
+				fmt.Fprint(os.Stderr, kverr.KeyVals["msg"])
 				res = 1
 			} else {
 				if ver, err := termshark.TSharkVersion(tsharkBin); err != nil {
@@ -366,7 +367,7 @@ func cmain() int {
 					// !NoPicker means we could be on android/termux, but something else went wrong
 					if err = system.PickFileError(err.Error()); err != nil {
 						// Termux's toast ran into an error...! Maybe not installed?
-						fmt.Fprintf(os.Stderr, err.Error())
+						fmt.Fprint(os.Stderr, err)
 					}
 					return 1
 				}
@@ -577,7 +578,7 @@ func cmain() int {
 
 	tsharkBin, kverr := termshark.TSharkPath()
 	if kverr != nil {
-		fmt.Fprintf(os.Stderr, kverr.KeyVals["msg"].(string))
+		fmt.Fprint(os.Stderr, kverr.KeyVals["msg"])
 		return 1
 	}
 
@@ -845,6 +846,69 @@ func cmain() int {
 		close(ui.StartUIChan)
 	}
 
+	pcap.PcapCmds = pcap.MakeCommands(opts.DecodeAs, tsharkArgs, pdmlArgs, psmlArgs, ui.PacketColors)
+	pcap.PcapOpts = pcap.Options{
+		CacheSize:      cacheSize,
+		PacketsPerLoad: bundleSize,
+	}
+
+	if opts.UI == "bubbletea" {
+		if err = shark.InitValidColumns(); err != nil {
+			log.Warnf("Could not initialize PSML column metadata: %v", err)
+		}
+		fileSrcs = pcap.FileSystemSources(psrcs)
+		btOpts := btui.RunOptions{
+			DisplayFilter: displayFilter,
+			CaptureFilter: captureFilter,
+			AutoScroll:    ui.AutoScroll,
+			UseColors:     ui.PacketColors,
+			WarmFields:    true,
+			Cmds:          pcap.PcapCmds,
+			Opts:          pcap.PcapOpts,
+		}
+		if len(fileSrcs) > 0 {
+			absfile, err := filepath.Abs(fileSrcs[0].Name())
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Could not determine working directory: %v\n", err)
+				return 1
+			}
+			btOpts.PcapFile = absfile
+			btOpts.SourceLabel = fileSrcs[0].Name()
+		} else {
+			for _, psrc := range psrcs {
+				if psrc.IsInterface() {
+					if ifaceExitCode, ifaceErr = termshark.RunForStderr(
+						termshark.CaptureBin(),
+						[]string{"-i", psrc.Name(), "-a", "duration:1"},
+						append(os.Environ(), "TERMSHARK_CAPTURE_MODE=1"),
+						stderr,
+					); ifaceExitCode != 0 {
+						return 1
+					}
+				} else {
+					break
+				}
+			}
+			ifacePcapFilename = ifaceTmpFile
+			btOpts.IfaceSources = psrcs
+			btOpts.IfaceTmpFile = ifaceTmpFile
+		}
+
+		if displayFilter != "" {
+			if err := validateDisplayFilterSync(displayFilter); err != nil {
+				fmt.Fprintf(os.Stderr, "%v\n", err)
+				return 1
+			}
+		}
+
+		if err := btui.Run(btOpts); err != nil {
+			fmt.Fprintf(os.Stderr, "Error running Bubble Tea UI: %v\n", err)
+			return 1
+		}
+		startedSuccessfully = true
+		return 0
+	}
+
 	// the app variable is created here so I can bind it in the defer below
 	var app *gowid.App
 
@@ -877,12 +941,6 @@ func cmain() int {
 	}
 
 	appRunner := app.Runner()
-
-	pcap.PcapCmds = pcap.MakeCommands(opts.DecodeAs, tsharkArgs, pdmlArgs, psmlArgs, ui.PacketColors)
-	pcap.PcapOpts = pcap.Options{
-		CacheSize:      cacheSize,
-		PacketsPerLoad: bundleSize,
-	}
 
 	// This is a global. The type supports swapping out the real loader by embedding it via
 	// pointer, but I assume this only happens in the main goroutine.
@@ -932,8 +990,8 @@ func cmain() int {
 	// If this message is needed, we want it to appear after the init message for the packet
 	// columns - after InitValidColumns
 	if waitingForPackets {
-		fmt.Fprintf(os.Stderr, fmt.Sprintf("(The termshark UI will start when packets are detected on %s...)\n",
-			strings.Join(pcap.SourcesNames(psrcs), " or ")))
+		fmt.Fprintf(os.Stderr, "(The termshark UI will start when packets are detected on %s...)\n",
+			strings.Join(pcap.SourcesNames(psrcs), " or "))
 	}
 
 	// Refresh
@@ -1375,6 +1433,32 @@ Loop:
 	}
 
 	return 0
+}
+
+type syncValidateCB struct {
+	fn func()
+}
+
+func (s syncValidateCB) Call(string) {
+	if s.fn != nil {
+		s.fn()
+	}
+}
+
+func validateDisplayFilterSync(expr string) error {
+	var validErr error
+	v := filter.DisplayFilterValidator{
+		Valid:   syncValidateCB{},
+		EmptyCB: syncValidateCB{},
+		Invalid: syncValidateCB{fn: func() {
+			validErr = fmt.Errorf("Invalid filter: %s", expr)
+		}},
+		KilledCB: syncValidateCB{fn: func() {
+			validErr = fmt.Errorf("Could not validate filter: %s", expr)
+		}},
+	}
+	v.Validate(expr)
+	return validErr
 }
 
 //======================================================================

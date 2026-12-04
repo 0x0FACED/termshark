@@ -15,10 +15,6 @@ import (
 	"strings"
 
 	"github.com/antchfx/xmlquery"
-	"github.com/gcla/gowid"
-	"github.com/gcla/gowid/gwutil"
-	"github.com/gcla/gowid/widgets/tree"
-	"github.com/0x0FACED/termshark/v2/widgets/hexdumper2"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
@@ -27,53 +23,46 @@ import (
 
 type ExpandedPaths [][]string
 
-type EmptyIterator struct{}
-
-var _ tree.IIterator = EmptyIterator{}
-
-func (e EmptyIterator) Next() bool {
-	return false
+// OptionalInt holds an optional integer value parsed from PDML metadata.
+type OptionalInt struct {
+	Value int
+	Valid bool
 }
 
-func (e EmptyIterator) Value() tree.IModel {
-	panic(errors.New("Should not call"))
+// SomeInt constructs a present OptionalInt.
+func SomeInt(v int) OptionalInt {
+	return OptionalInt{Value: v, Valid: true}
 }
 
-// pos points one head, so logically is -1 on init, but I use zero so the
-// go default init makes sense.
-type Iterator struct {
-	tree *Model
-	pos  int
+// NoneInt constructs an absent OptionalInt.
+func NoneInt() OptionalInt {
+	return OptionalInt{}
 }
 
-var _ tree.IIterator = (*Iterator)(nil)
-
-func (p *Iterator) Next() bool {
-	p.pos += 1
-	return (p.pos - 1) < len(p.tree.Children_)
+// IsNone reports whether no integer value is present.
+func (o OptionalInt) IsNone() bool {
+	return !o.Valid
 }
 
-func (p *Iterator) Value() tree.IModel {
-	return p.tree.Children_[p.pos-1]
+// Val returns the stored integer value when Valid is true.
+func (o OptionalInt) Val() int {
+	return o.Value
 }
 
-// pos points one head, so logically is -1 on init, but I use zero so the
-// go default init makes sense.
-type ExpandedIterator struct {
-	tree *ExpandedModel
-	pos  int
-}
+// HexLayerKind classifies whether a hex highlight range belongs to a top-level
+// protocol node or a nested field node.
+type HexLayerKind int
 
-var _ tree.IIterator = (*ExpandedIterator)(nil)
+const (
+	HexLayerProto HexLayerKind = iota
+	HexLayerField
+)
 
-func (p *ExpandedIterator) Next() bool {
-	p.pos += 1
-	return (p.pos - 1) < len(p.tree.Children_)
-}
-
-func (p *ExpandedIterator) Value() tree.IModel {
-	var res *ExpandedModel = (*ExpandedModel)(p.tree.Children_[p.pos-1])
-	return res
+// HexLayer describes a [Start, End) byte range in the packet hexdump.
+type HexLayer struct {
+	Start int
+	End   int
+	Kind  HexLayerKind
 }
 
 //======================================================================
@@ -96,36 +85,35 @@ type Model struct {
 	ExpandedFields *ExpandedPaths    `xml:"-"`
 }
 
-var _ tree.IModel = (*Model)(nil)
-var _ tree.ICollapsible = (*Model)(nil)
-
-type ExpandedModel Model
-
-var _ tree.IModel = (*ExpandedModel)(nil)
-
-// This ignores the first child, "Frame 15", because its range covers the whole packet
-// which results in me always including that in the layers for any position.
-func (n *Model) HexLayers(pos int, includeFirst bool) []hexdumper2.LayerStyler {
-	res := make([]hexdumper2.LayerStyler, 0)
+// HexLayers returns the matching protocol and field byte ranges covering pos.
+// This ignores the first child, "Frame 15", unless includeFirst is true, because
+// its range covers the whole packet which results in always highlighting the
+// entire packet for any cursor position.
+func (n *Model) HexLayers(pos int, includeFirst bool) []HexLayer {
+	res := make([]HexLayer, 0)
+	if n == nil || len(n.Children_) == 0 {
+		return res
+	}
 	sidx := 1
 	if includeFirst {
 		sidx = 0
 	}
+	if sidx >= len(n.Children_) {
+		return res
+	}
 	for _, c := range n.Children_[sidx:] {
 		if c.Pos <= pos && pos < c.Pos+c.Size {
-			res = append(res, hexdumper2.LayerStyler{
-				Start:         c.Pos,
-				End:           c.Pos + c.Size,
-				ColUnselected: "hex-layer-unselected",
-				ColSelected:   "hex-layer-selected",
+			res = append(res, HexLayer{
+				Start: c.Pos,
+				End:   c.Pos + c.Size,
+				Kind:  HexLayerProto,
 			})
 			for _, c2 := range c.Children_ {
 				if c2.Pos <= pos && pos < c2.Pos+c2.Size {
-					res = append(res, hexdumper2.LayerStyler{
-						Start:         c2.Pos,
-						End:           c2.Pos + c2.Size,
-						ColUnselected: "hex-field-unselected",
-						ColSelected:   "hex-field-selected",
+					res = append(res, HexLayer{
+						Start: c2.Pos,
+						End:   c2.Pos + c2.Size,
+						Kind:  HexLayerField,
 					})
 				}
 			}
@@ -197,26 +185,28 @@ func DecodePacket(data []byte) *Model { // nil if failure
 	return tr
 }
 
-func (p *Model) TCPStreamIndex() gwutil.IntOption {
+func (p *Model) TCPStreamIndex() OptionalInt {
 	return p.streamIndex("tcp")
 }
 
-func (p *Model) UDPStreamIndex() gwutil.IntOption {
+func (p *Model) UDPStreamIndex() OptionalInt {
 	return p.streamIndex("udp")
 }
 
-// Return None if not TCP
-func (p *Model) streamIndex(proto string) gwutil.IntOption {
-	var res gwutil.IntOption
+// Return NoneInt if not present.
+func (p *Model) streamIndex(proto string) OptionalInt {
+	if p == nil || p.QueryModel == nil {
+		return NoneInt()
+	}
 	if showNode := xmlquery.FindOne(p.QueryModel, fmt.Sprintf("//field[@name='%s.stream']/@show", proto)); showNode != nil {
 		idx, err := strconv.Atoi(showNode.InnerText())
 		if err != nil {
 			log.Warnf("Unexpected %s node innertext value %s", proto, showNode.InnerText())
 		} else {
-			res = gwutil.SomeInt(idx)
+			return SomeInt(idx)
 		}
 	}
-	return res
+	return NoneInt()
 }
 
 func (p *Model) ApplyExpandedPaths(exp *ExpandedPaths) {
@@ -264,22 +254,68 @@ func (p *Model) MakeParentLinks(exp *ExpandedPaths) {
 	}
 }
 
-// Note that this expands every node along the way to the position cf
-// expandByPath which only expands the leaf node
-func (m *Model) ExpandByPosition(pos *tree.TreePos) {
-	posCopy := pos.Copy().(*tree.TreePos)
-	if len(posCopy.Pos) == 0 {
+// SubtreeAtIndices walks Children_ by index sequence and returns the matching
+// node, or nil if any index is out of bounds.
+func (p *Model) SubtreeAtIndices(pos []int) *Model {
+	cur := p
+	for _, idx := range pos {
+		if cur == nil || idx < 0 || idx >= len(cur.Children_) {
+			return nil
+		}
+		cur = cur.Children_[idx]
+	}
+	return cur
+}
+
+// ExpandByIndices expands every node along the child index path pos.
+// Unlike expandByPath, which only expands the leaf node, this opens all nodes in pos.
+func (m *Model) ExpandByIndices(pos []int) {
+	if m == nil {
 		return
 	}
-
 	m.Expanded = true
-	if posCopy.Pos[0] >= len(m.Children_) {
+	if len(pos) == 0 {
 		return
 	}
-	mChild := m.Children_[posCopy.Pos[0]]
+	if pos[0] < 0 || pos[0] >= len(m.Children_) {
+		return
+	}
+	m.Children_[pos[0]].ExpandByIndices(pos[1:])
+}
 
-	posChild := tree.NewPosExt(posCopy.Pos[1:])
-	mChild.ExpandByPosition(posChild)
+// ExpandForByte finds and expands the deepest PDML subtree covering byte offset pos
+// (skipping the top-level frame child on the first hop, matching HexLayers) and
+// returns its child index path along with the chosen leaf node.
+func (m *Model) ExpandForByte(pos int) ([]int, *Model) {
+	if m == nil {
+		return nil, nil
+	}
+	cur := m
+	finalPos := make([]int, 0)
+	// Account for skipping the first top-level child ("frame") which spans the whole packet.
+	hack := 1
+	var leaf *Model
+	for {
+		chosenIdx := -1
+		var chosenTree *Model
+		if hack < len(cur.Children_) {
+			for i, ch := range cur.Children_[hack:] {
+				if ch.Pos <= pos && pos < ch.Pos+ch.Size {
+					chosenTree = ch
+					chosenIdx = i
+				}
+			}
+		}
+		if chosenTree == nil {
+			break
+		}
+		chosenTree.SetCollapsed(false)
+		finalPos = append(finalPos, chosenIdx+hack)
+		cur = chosenTree
+		leaf = chosenTree
+		hack = 0
+	}
+	return finalPos, leaf
 }
 
 func (p *Model) removeUnneeded() *Model {
@@ -303,22 +339,6 @@ func (p *Model) removeUnneeded() *Model {
 	return p
 }
 
-func (p *Model) Children() tree.IIterator {
-	if p.Expanded {
-		return &Iterator{
-			tree: p,
-		}
-	} else {
-		return EmptyIterator{}
-	}
-}
-
-func (p *ExpandedModel) Children() tree.IIterator {
-	return &ExpandedIterator{
-		tree: p,
-	}
-}
-
 func (p *Model) HasChildren() bool {
 	return len(p.Children_) > 0
 }
@@ -327,36 +347,22 @@ func (p *Model) Leaf() string {
 	return p.UiName
 }
 
-func (p *ExpandedModel) Leaf() string {
-	return p.UiName
-}
-
 func (p *Model) String() string {
-	return p.stringAt(1)
-}
-
-func (p *ExpandedModel) String() string {
 	return p.stringAt(1)
 }
 
 func (p *Model) stringAt(level int) string {
 	x := make([]string, len(p.Children_))
 	for i, t := range p.Children_ {
-		//x[i] = t.(*ModelExt).String2(level + 1)
 		x[i] = t.stringAt(level + 1)
 	}
-	for i, _ := range x {
+	for i := range x {
 		x[i] = strings.Repeat(" ", 2*level) + x[i]
 	}
 	if len(x) == 0 {
 		return fmt.Sprintf("[%s]", p.UiName)
-	} else {
-		return fmt.Sprintf("[%s]\n%s", p.UiName, strings.Join(x, "\n"))
 	}
-}
-
-func (p *ExpandedModel) stringAt(level int) string {
-	return (*Model)(p).stringAt(level)
+	return fmt.Sprintf("[%s]\n%s", p.UiName, strings.Join(x, "\n"))
 }
 
 func (p *Model) PathToRoot() []string {
@@ -370,11 +376,13 @@ func (p *Model) IsCollapsed() bool {
 	return !p.Expanded
 }
 
-func (p *Model) SetCollapsed(app gowid.IApp, isCollapsed bool) {
-	if isCollapsed {
-		p.Expanded = false
-	} else {
-		p.Expanded = true
+func (p *Model) SetCollapsed(isCollapsed bool) {
+	if p == nil {
+		return
+	}
+	p.Expanded = !isCollapsed
+	if p.ExpandedFields == nil {
+		return
 	}
 	path := p.PathToRoot()
 	if p.Expanded {

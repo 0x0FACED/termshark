@@ -79,13 +79,13 @@ type ICapinfoCallbacks interface {
 }
 
 func (c *Loader) StartLoad(pcap string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
+	c.capinfoCtx, c.capinfoCancelFn = context.WithCancel(c.mainCtx)
 	termshark.TrackedGo(func() {
 		c.loadCapinfoAsync(pcap, runner, cb)
 	}, Goroutinewg)
 }
 
 func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
-	c.capinfoCtx, c.capinfoCancelFn = context.WithCancel(c.mainCtx)
 
 	var monWg sync.WaitGroup
 	success := false

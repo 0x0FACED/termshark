@@ -331,7 +331,7 @@ func getPsmlColumnFormatWithoutLock(colKey string) []PsmlColumnSpec {
 
 			err := spec.Field.FromString(pieces[0])
 			if err != nil {
-				logrus.Warnf(err.Error())
+				logrus.Warn(err)
 				continue
 			}
 

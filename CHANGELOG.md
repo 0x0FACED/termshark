@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Experimental Bubble Tea v2 frontend (`--ui=bubbletea` via `ui/btui`) implementing the virtualized PSML packet list (with column sorting and preserved frame identity), interactive PDML protocol tree, hex/ASCII bytes pane with bidirectional cursor/layer synchronization, `/` display filter bar with `pkg/fields` completion and debounced async validation, `Ctrl+F` (`n`/`N`) search across List/Tree/Hex, live/FIFO/stdin capture management (`x`/`Ctrl+C`, `c`, `R`, `a`, `Ctrl+Z`, `TurnOffPipe()`), and analysis views for Capinfos (`I`), Conversations (`V` with protocol tabs, sorting, and filter actions), and Follow Stream (`F` with ASCII/Hex/Raw, Client/Server, packet jump, and filter-out).
+
 ### Changed
 
+- Extracted UI-free `DisplayFilterValidator` and `FilterTokenBounds` into `pkg/fields/validator.go` (preserving `widgets/filter` compatibility via type aliases) and added UI-free conversation report parsing (`ParseConversations`, `BuildFilter`) in `pkg/convs/parse.go`.
+
 - Decoupled packet and analysis loaders (`pkg/pcap`, `pkg/capinfo`, `pkg/convs`, `pkg/streams`) from Gowid/tcell UI types via UI-free runner/handler interfaces and `OptionalInt`/`PacketColors`/`CommandError`, while preserving the existing TUI via `ui/loaderadapter.go`.
+- Decoupled `pkg/pdmltree` from Gowid tree widgets and `widgets/hexdumper2` (`OptionalInt`, `HexLayer`, `ExpandByIndices`, `ExpandForByte`), bridging to the Gowid TUI via `ui/pdmltreeadapter.go`.
 
 ### Fixed
 

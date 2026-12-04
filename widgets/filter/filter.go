@@ -11,11 +11,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"sync"
-	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/gwutil"
@@ -376,17 +373,7 @@ func handleEnter(cb *gowid.Callbacks, fe iFilterEnter) appkeys.KeyInputFn {
 }
 
 func isValidFilterRune(r rune) bool {
-	res := true
-	switch {
-	case unicode.IsLetter(r):
-	case unicode.IsNumber(r):
-	case r == '-':
-	case r == '_':
-	case r == '.':
-	default:
-		res = false
-	}
-	return res
+	return fields.IsValidFilterRune(r)
 }
 
 func newMenuWidgets(ed *edit.Widget, completions []string) []gowid.IWidget {
@@ -410,29 +397,7 @@ func newMenuWidgets(ed *edit.Widget, completions []string) []gowid.IWidget {
 		clickmeStyled := styled.NewInvertedFocus(clickme, gowid.MakePaletteRef("filter-menu"))
 		clickme.OnClick(gowid.MakeWidgetCallback(gowid.ClickCB{}, func(app gowid.IApp, target gowid.IWidget) {
 			txt := ed.Text()
-			end := ed.CursorPos()
-			start := end
-		Loop1:
-			for {
-				if start == 0 {
-					break
-				}
-				start--
-				if !isValidFilterRune(rune(txt[start])) {
-					start++
-					break Loop1
-				}
-			}
-		Loop2:
-			for {
-				if end == len(txt) {
-					break
-				}
-				if !isValidFilterRune(rune(txt[end])) {
-					break Loop2
-				}
-				end++
-			}
+			start, end := fields.FilterTokenBounds(txt, ed.CursorPos())
 			ed.SetText(fmt.Sprintf("%s%s%s", txt[0:start], scopy, txt[end:len(txt)]), app)
 			ed.SetCursorPos(len(txt[0:start])+len(scopy), app)
 
@@ -521,21 +486,10 @@ func (w *Widget) UpdateCompletions(app gowid.IApp) {
 			_, y := app.GetScreen().Size()
 
 			txt := w.ed.Text()
-			end := w.ed.CursorPos()
-			start := end
-		Loop:
-			for {
-				if start == 0 {
-					break
-				}
-				start--
-				if !isValidFilterRune(rune(txt[start])) {
-					start++
-					break Loop
-				}
-			}
+			cursor := w.ed.CursorPos()
+			start, _ := fields.FilterTokenBounds(txt, cursor)
 
-			makeCompletions(w.fields, txt[start:end], y, app, func(completions []string, app gowid.IApp) {
+			makeCompletions(w.fields, txt[start:cursor], y, app, func(completions []string, app gowid.IApp) {
 				app.Run(gowid.RunFunction(func(app gowid.IApp) {
 					w.processCompletions(completions, app)
 				}))
@@ -697,21 +651,11 @@ func (w *activatorWidget) Render(size gowid.IRenderSize, focus gowid.Selector, a
 
 //======================================================================
 
-// IValidator is passed to the filter constructor
-type IValidator interface {
-	SetValid(cb IValidateCB)
-	SetInvalid(cb IValidateCB)
-	SetKilled(cb IValidateCB)
-	SetEmpty(cv IValidateCB)
-	Kill() (bool, error)
-	Validate(filter string)
-}
+// IValidator is passed to the filter constructor.
+type IValidator = fields.IValidator
 
-//======================================================================
-
-type IValidateCB interface {
-	Call(filter string)
-}
+// IValidateCB receives validated filter strings.
+type IValidateCB = fields.IValidateCB
 
 type AppFilterCB func(gowid.IApp)
 
@@ -726,112 +670,8 @@ func (v *ValidateCB) Call(filter string) {
 	v.Fn(v.App)
 }
 
-type DisplayFilterValidator struct {
-	Valid     IValidateCB
-	Invalid   IValidateCB
-	KilledCB  IValidateCB
-	EmptyCB   IValidateCB
-	EmptyPcap string
-	Cmd       *exec.Cmd
-
-	mu     sync.Mutex
-	killed bool
-}
-
-var _ IValidator = (*DisplayFilterValidator)(nil)
-
-func (f *DisplayFilterValidator) SetValid(cb IValidateCB) {
-	f.Valid = cb
-}
-
-func (f *DisplayFilterValidator) SetInvalid(cb IValidateCB) {
-	f.Invalid = cb
-}
-
-func (f *DisplayFilterValidator) SetKilled(cb IValidateCB) {
-	f.KilledCB = cb
-}
-
-func (f *DisplayFilterValidator) SetEmpty(cb IValidateCB) {
-	f.EmptyCB = cb
-}
-
-func (f *DisplayFilterValidator) Kill() (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.Cmd != nil {
-		proc := f.Cmd.Process
-		if proc != nil {
-			f.killed = true
-			return true, proc.Kill()
-		}
-	}
-	return false, nil
-}
-
-func (f *DisplayFilterValidator) Validate(filter string) {
-	if filter == "" {
-		if f.EmptyCB != nil {
-			f.EmptyCB.Call(filter)
-		}
-		return
-	}
-
-	emptyPcap := f.EmptyPcap
-	if emptyPcap == "" {
-		emptyPcap = termshark.CacheFile("empty.pcap")
-	}
-
-	cmd := exec.Command(termshark.TSharkBin(), []string{"-Y", filter, "-r", emptyPcap}...)
-	f.mu.Lock()
-	f.Cmd = cmd
-	f.killed = false
-	err := cmd.Start()
-	f.mu.Unlock()
-
-	if err == nil {
-		err = cmd.Wait()
-	}
-
-	f.mu.Lock()
-	wasKilled := f.killed
-	f.Cmd = nil
-	f.mu.Unlock()
-
-	if err == nil {
-		if f.Valid != nil {
-			f.Valid.Call(filter)
-		}
-		return
-	}
-
-	isInvalid := false
-	if exiterr, ok := err.(*exec.ExitError); ok {
-		if status, ok := exiterr.Sys().(syscall.WaitStatus); ok {
-			if status.Signaled() {
-				wasKilled = true
-			} else if !wasKilled && (status.ExitStatus() == 2 || status.ExitStatus() == 4) {
-				// TShark 2/3 returns exit code 2 for invalid filters; TShark 4+ returns 4.
-				isInvalid = true
-			}
-		}
-	}
-
-	switch {
-	case wasKilled:
-		if f.KilledCB != nil {
-			f.KilledCB.Call(filter)
-		}
-	case isInvalid:
-		if f.Invalid != nil {
-			f.Invalid.Call(filter)
-		}
-	default:
-		if f.KilledCB != nil {
-			f.KilledCB.Call(filter)
-		}
-	}
-}
+// DisplayFilterValidator aliases the UI-free validator in pkg/fields.
+type DisplayFilterValidator = fields.DisplayFilterValidator
 
 //======================================================================
 // Local Variables:
