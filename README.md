@@ -4,7 +4,7 @@
 # Termshark
 A terminal user-interface for tshark, inspired by Wireshark.
 
-**V2.4 is out now with packet search and profiles for colors and columns! See the [ChangeLog](CHANGELOG.md#changelog).**
+**V2.5 is out now! See the [ChangeLog](CHANGELOG.md#changelog).**
 
 ![demo24](/../gh-pages/images/demo4.gif?raw=true)
 
@@ -31,10 +31,10 @@ Install the latest release into `~/.local/bin` without `sudo` (verifies SHA-256 
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh
 ```
 
-To install a specific version or pre-release (for example `v2.5.0-rc.1`) or choose a custom directory:
+To install a specific version or pre-release (for example `v2.5.0`) or choose a custom directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.5.0-rc.1
+curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.5.0
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --dir ~/bin
 ```
 
@@ -44,7 +44,7 @@ Windows builds are published as `.zip` archives on the [fork's GitHub Releases](
 
 ```powershell
 # PowerShell: download, verify SHA-256, and extract termshark.exe
-$ver = "2.5.0-rc.1"
+$ver = "2.5.0"
 $zip = "termshark_${ver}_windows_x64.zip"
 $base = "https://github.com/0x0FACED/termshark/releases/download/v${ver}"
 Invoke-WebRequest "$base/$zip" -OutFile $zip
