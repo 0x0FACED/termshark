@@ -88,6 +88,25 @@ func TestTSharkOfflineLoad(t *testing.T) {
 	h.requireNoPackets(t)
 }
 
+func TestTSharkDecodeAsMatchesPdmlAndBytes(t *testing.T) {
+	h := newTSharkTestLoader(t, Commands{
+		Args:     []string{"-n"},
+		DecodeAs: []string{"tcp.port==443,telnet"},
+	})
+
+	load := newTSharkCallbacks(t, PsmlCode)
+	h.LoadPcap(tsharkFixture, "telnet", load, nil)
+	h.pump(t, "decode-as summaries", load.done, OpsChan)
+	require.Greater(t, h.NumLoaded(), 0)
+
+	cache := h.loadDetails(t)
+	require.Equal(t, h.NumLoaded(), len(cache.Pdml))
+	require.Equal(t, h.NumLoaded(), len(cache.Pcap))
+	for i, pkt := range cache.Pcap {
+		require.NotEmpty(t, pkt, "captured bytes missing for row %d", i)
+	}
+}
+
 func TestTSharkFrameIdentityWithCustomColumns(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Recognized TShark 4.x `INVALID_FILTER` exit code `4` in the display filter validator, fixed the `Kill`/`Validate` data race, and handled CLI startup validation failures without hanging.
+- Passed `Decode As` (`-d`) and Wireshark profile (`-C`) flags to the captured-bytes (`-x`) process so hex output matches PSML and PDML.
+- Parsed IPv6 `host:port` rows in Conversations and generated `ipv6.*` display filters for IPv6 TCP/UDP endpoints.
+- Propagated `tshark -G fields` errors and guarded short/colliding field rows; fixed `set disable-shark-fin`, `set copy-command-timeout`, `ClearMarksHandler` receivers, and `confwatcher.New()` error handling.
+
 ## [2.5.0] - 2026-12-04
 
 ### Added

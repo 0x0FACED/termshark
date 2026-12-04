@@ -374,7 +374,7 @@ func (d setCommand) Run(app gowid.IApp, args ...string) error {
 				profiles.SetConf("main.auto-scroll", AutoScroll)
 				OpenMessage(fmt.Sprintf("Packet auto-scroll is now %s", gwutil.If(b, "on", "off").(string)), appView, app)
 			}
-		case "copy-timeout":
+		case "copy-timeout", "copy-command-timeout":
 			if i, err = strconv.ParseUint(args[2], 10, 32); err == nil {
 				profiles.SetConf("main.copy-command-timeout", i)
 				OpenMessage(fmt.Sprintf("Copy timeout is now %ds", i), appView, app)
@@ -385,7 +385,7 @@ func (d setCommand) Run(app gowid.IApp, args ...string) error {
 			}
 		case "disable-shark-fin":
 			if b, err = strconv.ParseBool(args[2]); err == nil {
-				profiles.SetConf("main.disable-shark-fin", DarkMode)
+				profiles.SetConf("main.disable-shark-fin", b)
 				OpenMessage(fmt.Sprintf("Shark-saver is now %s", gwutil.If(b, "off", "on").(string)), appView, app)
 			}
 		case "packet-colors":

@@ -49,6 +49,29 @@ func TestScan1(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:9191", addrb)
 }
 
+func TestSplitConvHostPort(t *testing.T) {
+	tests := []struct {
+		in       string
+		wantHost string
+		wantPort string
+		wantOK   bool
+	}{
+		{"127.0.0.1:9191", "127.0.0.1", "9191", true},
+		{"2001:db8::1:12345", "2001:db8::1", "12345", true},
+		{"[2001:db8::1]:443", "2001:db8::1", "443", true},
+		{"noport", "", "", false},
+		{":443", "", "", false},
+		{"127.0.0.1:", "", "", false},
+	}
+
+	for _, tt := range tests {
+		host, port, ok := splitConvHostPort(tt.in)
+		assert.Equal(t, tt.wantOK, ok, tt.in)
+		assert.Equal(t, tt.wantHost, host, tt.in)
+		assert.Equal(t, tt.wantPort, port, tt.in)
+	}
+}
+
 //======================================================================
 // Local Variables:
 // mode: Go

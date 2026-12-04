@@ -7,6 +7,7 @@ package fields
 import (
 	"bufio"
 	"encoding/gob"
+	"fmt"
 	"os"
 	"os/exec"
 	"sort"
@@ -172,24 +173,26 @@ func DeleteCachedFields() error {
 // Can be run asynchronously.
 // This ought to use interfaces to make it testable.
 func (w *TSharkFields) Init() error {
-	newer, err := termshark.FileNewerThan(termshark.CacheFile("tsharkfieldsv3.gob.gz"), termshark.DirOfPathCommandUnsafe(termshark.TSharkBin()))
-	if err == nil && newer {
-		f := &FieldsAndProtos{
-			Fields:    make(map[string]interface{}),
-			Protocols: make(map[string]struct{}),
-		}
+	if tsharkPath, pathErr := termshark.DirOfPathCommand(termshark.TSharkBin()); pathErr == nil {
+		newer, err := termshark.FileNewerThan(termshark.CacheFile("tsharkfieldsv3.gob.gz"), tsharkPath)
+		if err == nil && newer {
+			f := &FieldsAndProtos{
+				Fields:    make(map[string]interface{}),
+				Protocols: make(map[string]struct{}),
+			}
 
-		err = termshark.ReadGob(termshark.CacheFile("tsharkfieldsv3.gob.gz"), f)
-		if err == nil {
-			w.ser = f
-			log.Infof("Read cached tshark fields.")
-			return nil
-		} else {
-			log.Infof("Could not read cached tshark fields (%v) - regenerating...", err)
+			err = termshark.ReadGob(termshark.CacheFile("tsharkfieldsv3.gob.gz"), f)
+			if err == nil {
+				w.ser = f
+				log.Infof("Read cached tshark fields.")
+				return nil
+			} else {
+				log.Infof("Could not read cached tshark fields (%v) - regenerating...", err)
+			}
 		}
 	}
 
-	err = w.InitNoCache()
+	err := w.InitNoCache()
 	if err != nil {
 		return err
 	}
@@ -210,7 +213,9 @@ func (w *TSharkFields) InitNoCache() error {
 		return err
 	}
 
-	cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s -G fields: %w", termshark.TSharkBin(), err)
+	}
 
 	fieldsMap := make(map[string]interface{})
 	protMap := make(map[string]struct{})
@@ -218,19 +223,31 @@ func (w *TSharkFields) InitNoCache() error {
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.HasPrefix(line, "F") { // Wireshark field
+		if strings.HasPrefix(line, "F\t") { // Wireshark field
 			fields := strings.Split(line, "\t")
+			if len(fields) < 4 {
+				continue
+			}
 			protos := strings.SplitN(fields[2], ".", 2)
 			if len(protos) > 1 {
 				cur := fieldsMap
+				conflict := false
 				for i := 0; i < len(protos)-1; i++ {
 					if val, ok := cur[protos[i]]; ok {
-						cur = val.(map[string]interface{})
+						next, ok := val.(map[string]interface{})
+						if !ok {
+							conflict = true
+							break
+						}
+						cur = next
 					} else {
 						next := make(map[string]interface{})
 						cur[protos[i]] = next
 						cur = next
 					}
+				}
+				if conflict {
+					continue
 				}
 				// Get none value if it's not found - so use that
 				ty, _ := ParseFieldType(fields[3])
@@ -239,13 +256,23 @@ func (w *TSharkFields) InitNoCache() error {
 					Type: ty,
 				}
 			}
-		} else if strings.HasPrefix(line, "P") { // Wireshark protocol
+		} else if strings.HasPrefix(line, "P\t") { // Wireshark protocol
 			fields := strings.Split(line, "\t")
+			if len(fields) < 3 {
+				continue
+			}
 			protMap[fields[2]] = struct{}{}
 		}
 	}
 
-	cmd.Wait()
+	scanErr := scanner.Err()
+	waitErr := cmd.Wait()
+	if scanErr != nil {
+		return fmt.Errorf("read %s -G fields: %w", termshark.TSharkBin(), scanErr)
+	}
+	if waitErr != nil {
+		return fmt.Errorf("%s -G fields: %w", termshark.TSharkBin(), waitErr)
+	}
 
 	w.ser = &FieldsAndProtos{
 		Fields:    fieldsMap,

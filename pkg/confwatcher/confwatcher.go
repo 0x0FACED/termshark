@@ -25,13 +25,19 @@ type ConfigWatcher struct {
 func New() (*ConfigWatcher, error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		panic(err)
+		return nil, err
+	}
+
+	if err := watcher.Add(termshark.ConfFile("termshark.toml")); err != nil && !os.IsNotExist(err) {
+		watcher.Close()
+		return nil, err
 	}
 
 	change := make(chan struct{})
 	closech := make(chan struct{})
 
 	res := &ConfigWatcher{
+		watcher: watcher,
 		change:  change,
 		closech: closech,
 	}
@@ -58,12 +64,6 @@ func New() (*ConfigWatcher, error) {
 			}
 		}
 	}, Goroutinewg)
-
-	if err := watcher.Add(termshark.ConfFile("termshark.toml")); err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-
-	res.watcher = watcher
 
 	return res, nil
 }

@@ -167,6 +167,16 @@ func (c Commands) Tail(tmpfile string) ITailCommand {
 	return &Command{Cmd: exec.Command(args[0], args[1:]...)}
 }
 
+func appendCommonDissectionArgs(args []string, decodeAs []string) []string {
+	for _, arg := range decodeAs {
+		args = append(args, "-d", arg)
+	}
+	if prof := profiles.ConfString("main.wireshark-profile", ""); prof != "" {
+		args = append(args, "-C", prof)
+	}
+	return args
+}
+
 func (c Commands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
 	fifo := true
 	switch pcap.(type) {
@@ -183,12 +193,6 @@ func (c Commands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
 	}
 
 	args := []string{
-		// "-i",
-		// "0",
-		// "-o",
-		// "0",
-		//"-f", "-o", fmt.Sprintf("/tmp/foo-%d", delme), "-s", "256", "-tt",
-		//termshark.TSharkBin(),
 		"-T", "psml",
 
 		// Deliberately add in a No. column as the first, no matter what the user's config says. This is
@@ -208,23 +212,14 @@ func (c Commands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
 		args = append(args, "-Y", displayFilter)
 	}
 
-	for _, arg := range c.DecodeAs {
-		args = append(args, "-d", arg)
-	}
 	if c.Color {
 		args = append(args, "--color")
 	}
+	args = appendCommonDissectionArgs(args, c.DecodeAs)
 	args = append(args, c.PsmlArgs...)
 	args = append(args, c.Args...)
 
-	prof := profiles.ConfString("main.wireshark-profile", "")
-	if prof != "" {
-		args = append(args, "-C", prof)
-	}
-
-	//cmd := exec.Command("strace", args...)
 	cmd := exec.Command(termshark.TSharkBin(), args...)
-	//cmd := exec.Command("stdbuf", args...)
 	if fifo {
 		cmd.Stdin = pcap.(io.Reader)
 	}
@@ -237,6 +232,7 @@ func (c Commands) Pcap(pcap string, displayFilter string) IPcapCommand {
 	if displayFilter != "" {
 		args = append(args, "-Y", displayFilter)
 	}
+	args = appendCommonDissectionArgs(args, c.DecodeAs)
 	args = append(args, c.Args...)
 	return &Command{Cmd: exec.Command(termshark.TSharkBin(), args...)}
 }
@@ -249,16 +245,9 @@ func (c Commands) Pdml(pcap string, displayFilter string) IPcapCommand {
 	if displayFilter != "" {
 		args = append(args, "-Y", displayFilter)
 	}
-	for _, arg := range c.DecodeAs {
-		args = append(args, "-d", arg)
-	}
+	args = appendCommonDissectionArgs(args, c.DecodeAs)
 	args = append(args, c.PdmlArgs...)
 	args = append(args, c.Args...)
-
-	prof := profiles.ConfString("main.wireshark-profile", "")
-	if prof != "" {
-		args = append(args, "-C", prof)
-	}
 
 	return &Command{Cmd: exec.Command(termshark.TSharkBin(), args...)}
 }

@@ -727,11 +727,15 @@ func (v *ValidateCB) Call(filter string) {
 }
 
 type DisplayFilterValidator struct {
-	Valid    IValidateCB
-	Invalid  IValidateCB
-	KilledCB IValidateCB
-	EmptyCB  IValidateCB
-	Cmd      *exec.Cmd
+	Valid     IValidateCB
+	Invalid   IValidateCB
+	KilledCB  IValidateCB
+	EmptyCB   IValidateCB
+	EmptyPcap string
+	Cmd       *exec.Cmd
+
+	mu     sync.Mutex
+	killed bool
 }
 
 var _ IValidator = (*DisplayFilterValidator)(nil)
@@ -753,21 +757,19 @@ func (f *DisplayFilterValidator) SetEmpty(cb IValidateCB) {
 }
 
 func (f *DisplayFilterValidator) Kill() (bool, error) {
-	var err error
-	var res bool
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.Cmd != nil {
 		proc := f.Cmd.Process
 		if proc != nil {
-			res = true
-			err = proc.Kill()
+			f.killed = true
+			return true, proc.Kill()
 		}
 	}
-	return res, err
+	return false, nil
 }
 
 func (f *DisplayFilterValidator) Validate(filter string) {
-	var err error
-
 	if filter == "" {
 		if f.EmptyCB != nil {
 			f.EmptyCB.Call(filter)
@@ -775,30 +777,58 @@ func (f *DisplayFilterValidator) Validate(filter string) {
 		return
 	}
 
-	f.Cmd = exec.Command(termshark.TSharkBin(), []string{"-Y", filter, "-r", termshark.CacheFile("empty.pcap")}...)
-	err = f.Cmd.Run()
+	emptyPcap := f.EmptyPcap
+	if emptyPcap == "" {
+		emptyPcap = termshark.CacheFile("empty.pcap")
+	}
+
+	cmd := exec.Command(termshark.TSharkBin(), []string{"-Y", filter, "-r", emptyPcap}...)
+	f.mu.Lock()
+	f.Cmd = cmd
+	f.killed = false
+	err := cmd.Start()
+	f.mu.Unlock()
+
+	if err == nil {
+		err = cmd.Wait()
+	}
+
+	f.mu.Lock()
+	wasKilled := f.killed
+	f.Cmd = nil
+	f.mu.Unlock()
 
 	if err == nil {
 		if f.Valid != nil {
 			f.Valid.Call(filter)
 		}
-	} else {
-		killed := true
-		if exiterr, ok := err.(*exec.ExitError); ok {
-			if status, ok := exiterr.Sys().(syscall.WaitStatus); ok {
-				if status.ExitStatus() == 2 {
-					killed = false
-				}
+		return
+	}
+
+	isInvalid := false
+	if exiterr, ok := err.(*exec.ExitError); ok {
+		if status, ok := exiterr.Sys().(syscall.WaitStatus); ok {
+			if status.Signaled() {
+				wasKilled = true
+			} else if !wasKilled && (status.ExitStatus() == 2 || status.ExitStatus() == 4) {
+				// TShark 2/3 returns exit code 2 for invalid filters; TShark 4+ returns 4.
+				isInvalid = true
 			}
 		}
-		if killed {
-			if f.KilledCB != nil {
-				f.KilledCB.Call(filter)
-			}
-		} else {
-			if f.Invalid != nil {
-				f.Invalid.Call(filter)
-			}
+	}
+
+	switch {
+	case wasKilled:
+		if f.KilledCB != nil {
+			f.KilledCB.Call(filter)
+		}
+	case isInvalid:
+		if f.Invalid != nil {
+			f.Invalid.Call(filter)
+		}
+	default:
+		if f.KilledCB != nil {
+			f.KilledCB.Call(filter)
 		}
 	}
 }

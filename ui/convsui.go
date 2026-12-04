@@ -726,6 +726,19 @@ func (w *ConvsUiWidget) OnCancel(app gowid.IApp) {
 	}
 }
 
+func splitConvHostPort(addr string) (host, port string, ok bool) {
+	idx := strings.LastIndexByte(addr, ':')
+	if idx <= 0 || idx == len(addr)-1 {
+		return "", "", false
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(addr[:idx], "["), "]")
+	port = addr[idx+1:]
+	if host == "" {
+		return "", "", false
+	}
+	return host, port, true
+}
+
 func (w *ConvsUiWidget) OnData(data string, app gowid.IApp) {
 	var hdrs []string
 	var wids []gowid.IWidgetDimension
@@ -966,13 +979,10 @@ func (w *ConvsUiWidget) OnData(data string, app gowid.IApp) {
 			bytesfrom = strings.Replace(bytesfrom, "MB", " MB", -1)
 			bytes = strings.Replace(bytes, "MB", " MB", -1)
 			if ports {
-				pa := strings.Split(addra, ":")
-				pb := strings.Split(addrb, ":")
-				if len(pa) == 2 && len(pb) == 2 {
-					addra = pa[0]
-					porta = pa[1]
-					addrb = pb[0]
-					portb = pb[1]
+				var okA, okB bool
+				addra, porta, okA = splitConvHostPort(addra)
+				addrb, portb, okB = splitConvHostPort(addrb)
+				if okA && okB {
 					datas = append(datas, []string{addra, porta, addrb, portb, framesto, bytesto, framesfrom, bytesfrom, frames, bytes, start, durn})
 				}
 			} else {

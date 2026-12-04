@@ -4,7 +4,35 @@
 
 package convs
 
-import "fmt"
+import (
+	"fmt"
+	"net"
+	"strings"
+)
+
+type addrFilterBuilder interface {
+	FilterTo(vals ...string) string
+	FilterFrom(vals ...string) string
+	FilterAny(vals ...string) string
+}
+
+func normalizeConvAddr(addr string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]")
+}
+
+func ipProtoFor(addr string) (addrFilterBuilder, string) {
+	clean := normalizeConvAddr(addr)
+	if ip := net.ParseIP(clean); ip != nil {
+		if ip.To4() == nil {
+			return IPv6{}, clean
+		}
+		return IPv4{}, clean
+	}
+	if strings.Contains(clean, ":") {
+		return IPv6{}, clean
+	}
+	return IPv4{}, clean
+}
 
 type Ethernet struct{}
 type IPv4 struct{}
@@ -121,15 +149,18 @@ func (t UDP) Short() string {
 }
 
 func (t UDP) FilterTo(vals ...string) string {
-	return fmt.Sprintf("%s && udp.dstport == %s", IPv4{}.FilterTo(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && udp.dstport == %s", ip.FilterTo(addr), vals[1])
 }
 
 func (t UDP) FilterFrom(vals ...string) string {
-	return fmt.Sprintf("%s && udp.srcport == %s", IPv4{}.FilterFrom(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && udp.srcport == %s", ip.FilterFrom(addr), vals[1])
 }
 
 func (t UDP) FilterAny(vals ...string) string {
-	return fmt.Sprintf("%s && udp.port == %s", IPv4{}.FilterAny(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && udp.port == %s", ip.FilterAny(addr), vals[1])
 }
 
 func (t UDP) AIndex() []int {
@@ -151,15 +182,18 @@ func (t TCP) Short() string {
 }
 
 func (t TCP) FilterTo(vals ...string) string {
-	return fmt.Sprintf("%s && tcp.dstport == %s", IPv4{}.FilterTo(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && tcp.dstport == %s", ip.FilterTo(addr), vals[1])
 }
 
 func (t TCP) FilterFrom(vals ...string) string {
-	return fmt.Sprintf("%s && tcp.srcport == %s", IPv4{}.FilterFrom(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && tcp.srcport == %s", ip.FilterFrom(addr), vals[1])
 }
 
 func (t TCP) FilterAny(vals ...string) string {
-	return fmt.Sprintf("%s && tcp.port == %s", IPv4{}.FilterAny(vals[0]), vals[1])
+	ip, addr := ipProtoFor(vals[0])
+	return fmt.Sprintf("%s && tcp.port == %s", ip.FilterAny(addr), vals[1])
 }
 
 func (t TCP) AIndex() []int {

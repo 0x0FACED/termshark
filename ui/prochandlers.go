@@ -236,8 +236,8 @@ func (t ClearWormholeState) OnNewSource(code pcap.HandlerCode, app gowid.IApp) {
 
 type ClearMarksHandler struct{}
 
-var _ pcap.IClear = checkGlobalJumpAfterPsml{}
-var _ pcap.INewSource = checkGlobalJumpAfterPsml{}
+var _ pcap.IClear = ClearMarksHandler{}
+var _ pcap.INewSource = ClearMarksHandler{}
 
 func clearMarks() {
 	for k := range marksMap {
@@ -246,11 +246,11 @@ func clearMarks() {
 	lastJumpPos = -1
 }
 
-func (t checkGlobalJumpAfterPsml) OnNewSource(code pcap.HandlerCode, app gowid.IApp) {
+func (t ClearMarksHandler) OnNewSource(code pcap.HandlerCode, app gowid.IApp) {
 	clearMarks()
 }
 
-func (t checkGlobalJumpAfterPsml) OnClear(code pcap.HandlerCode, app gowid.IApp) {
+func (t ClearMarksHandler) OnClear(code pcap.HandlerCode, app gowid.IApp) {
 	clearMarks()
 }
 

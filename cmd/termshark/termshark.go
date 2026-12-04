@@ -907,6 +907,15 @@ func cmain() int {
 				}
 			},
 		},
+		KilledCB: &filter.ValidateCB{
+			App: app,
+			Fn: func(app gowid.IApp) {
+				if !ui.Running {
+					fmt.Fprintf(os.Stderr, "Could not validate filter: %s\n", displayFilter)
+					ui.RequestQuit()
+				}
+			},
+		},
 	}
 
 	// Do this before the load starts, so that the PSML process has a guaranteed safe
