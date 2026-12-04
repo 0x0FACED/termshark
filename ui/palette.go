@@ -9,7 +9,7 @@ import (
 	"fmt"
 
 	"github.com/gcla/gowid"
-	"github.com/gcla/termshark/v2/pkg/theme"
+	"github.com/0x0FACED/termshark/v2/pkg/theme"
 	log "github.com/sirupsen/logrus"
 )
 

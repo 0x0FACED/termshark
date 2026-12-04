@@ -26,7 +26,7 @@ import (
 	"github.com/gcla/gowid/widgets/progress"
 	"github.com/gcla/gowid/widgets/styled"
 	"github.com/gcla/gowid/widgets/text"
-	"github.com/gcla/termshark/v2"
+	"github.com/0x0FACED/termshark/v2"
 	"github.com/psanford/wormhole-william/wormhole"
 	log "github.com/sirupsen/logrus"
 )

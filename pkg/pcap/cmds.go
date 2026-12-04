@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/summary"
-	"github.com/gcla/termshark/v2/pkg/shark"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/summary"
+	"github.com/0x0FACED/termshark/v2/pkg/shark"
 	"github.com/kballard/go-shellquote"
 )
 
@@ -61,7 +61,9 @@ func (c *Command) Start() error {
 func (c *Command) Wait() error {
 	err := c.Cmd.Wait()
 	c.Lock()
-	c.summaryWriter.Close()
+	if c.summaryWriter != nil {
+		c.summaryWriter.Close()
+	}
 	c.Unlock()
 	return err
 }

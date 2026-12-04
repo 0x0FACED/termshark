@@ -9,7 +9,7 @@ builds:
   flags:
     - -mod=readonly
   ldflags:
-    - -s -w -X github.com/gcla/termshark/v2.Version=v{{ .Version }}
+    - -s -w -X github.com/0x0FACED/termshark/v2.Version=v{{ .Version }}
   goos:
     - freebsd
     - netbsd
@@ -61,10 +61,3 @@ checksum:
 release:
   # With no repository override, GoReleaser uses checkout's origin, not go.mod.
   prerelease: auto
-
-changelog:
-  sort: asc
-  filters:
-    exclude:
-    - '^docs:'
-    - '^test:'

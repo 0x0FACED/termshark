@@ -18,8 +18,8 @@ import (
 	"github.com/gcla/gowid/vim"
 	"github.com/gcla/gowid/widgets/list"
 	"github.com/gcla/gowid/widgets/styled"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/pkg/format"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/format"
 	"github.com/gdamore/tcell/v2"
 )
 

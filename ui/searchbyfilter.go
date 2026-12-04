@@ -17,11 +17,11 @@ import (
 
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/format"
-	"github.com/gcla/termshark/v2/pkg/pcap"
-	"github.com/gcla/termshark/v2/widgets/search"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/format"
+	"github.com/0x0FACED/termshark/v2/pkg/pcap"
+	"github.com/0x0FACED/termshark/v2/widgets/search"
 	log "github.com/sirupsen/logrus"
 	"gitlab.com/jonas.jasas/condchan"
 )

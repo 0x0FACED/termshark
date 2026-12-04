@@ -1,4 +1,4 @@
-module github.com/gcla/termshark/v2
+module github.com/0x0FACED/termshark/v2
 
 go 1.13
 

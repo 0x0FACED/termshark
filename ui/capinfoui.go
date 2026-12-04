@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/gcla/gowid"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/pkg/capinfo"
-	"github.com/gcla/termshark/v2/pkg/pcap"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/capinfo"
+	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
 )
 

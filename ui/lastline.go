@@ -15,15 +15,15 @@ import (
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/gwutil"
 	"github.com/gcla/gowid/vim"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/theme"
-	"github.com/gcla/termshark/v2/widgets/mapkeys"
-	"github.com/gcla/termshark/v2/widgets/minibuffer"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/theme"
+	"github.com/0x0FACED/termshark/v2/widgets/mapkeys"
+	"github.com/0x0FACED/termshark/v2/widgets/minibuffer"
 	"github.com/rakyll/statik/fs"
 	"github.com/shibukawa/configdir"
 
-	_ "github.com/gcla/termshark/v2/assets/statik"
+	_ "github.com/0x0FACED/termshark/v2/assets/statik"
 )
 
 //======================================================================

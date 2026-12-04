@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/gcla/gowid"
-	"github.com/gcla/termshark/v2/pkg/summary"
+	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
 

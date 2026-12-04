@@ -26,11 +26,11 @@ import (
 	"github.com/gcla/gowid/widgets/null"
 	"github.com/gcla/gowid/widgets/styled"
 	"github.com/gcla/gowid/widgets/text"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/fields"
-	"github.com/gcla/termshark/v2/ui/menuutil"
-	"github.com/gcla/termshark/v2/widgets/filter"
-	"github.com/gcla/termshark/v2/widgets/ifwidget"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/fields"
+	"github.com/0x0FACED/termshark/v2/ui/menuutil"
+	"github.com/0x0FACED/termshark/v2/widgets/filter"
+	"github.com/0x0FACED/termshark/v2/widgets/ifwidget"
 	"github.com/gdamore/tcell/v2"
 )
 

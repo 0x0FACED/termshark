@@ -15,8 +15,8 @@ import (
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/list"
 	"github.com/gcla/gowid/widgets/tree"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/pkg/pdmltree"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
 )
 
 //======================================================================

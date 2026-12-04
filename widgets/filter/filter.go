@@ -32,9 +32,9 @@ import (
 	"github.com/gcla/gowid/widgets/pile"
 	"github.com/gcla/gowid/widgets/styled"
 	"github.com/gcla/gowid/widgets/text"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/pkg/fields"
-	"github.com/gcla/termshark/v2/widgets/appkeys"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/fields"
+	"github.com/0x0FACED/termshark/v2/widgets/appkeys"
 	"github.com/gdamore/tcell/v2"
 )
 

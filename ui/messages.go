@@ -13,7 +13,7 @@ import (
 	"text/template"
 
 	"github.com/blang/semver"
-	"github.com/gcla/termshark/v2"
+	"github.com/0x0FACED/termshark/v2"
 	"github.com/jessevdk/go-flags"
 )
 

@@ -13,8 +13,8 @@ import (
 	"sync"
 
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
 	"github.com/sirupsen/logrus"
 	log "github.com/sirupsen/logrus"
 )

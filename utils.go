@@ -37,9 +37,9 @@ import (
 	"github.com/gcla/gowid/gwutil"
 	"github.com/gcla/gowid/vim"
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/system"
-	"github.com/gcla/termshark/v2/widgets/resizable"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/system"
+	"github.com/0x0FACED/termshark/v2/widgets/resizable"
 	"github.com/gdamore/tcell/v2"
 	"github.com/gdamore/tcell/v2/terminfo"
 	"github.com/gdamore/tcell/v2/terminfo/dynamic"
@@ -101,10 +101,10 @@ var InternalErr = InternalError{}
 //======================================================================
 
 var (
-	UserGuideURL         string = "https://termshark.io/userguide"
-	FAQURL               string = "https://termshark.io/faq"
-	BugURL               string = "https://github.com/gcla/termshark/issues/new?assignees=&labels=&template=bug_report.md&title="
-	FeatureURL           string = "https://github.com/gcla/termshark/issues/new?assignees=&labels=&template=feature_request.md&title="
+	UserGuideURL         string = "https://github.com/0x0FACED/termshark/blob/master/docs/UserGuide.md"
+	FAQURL               string = "https://github.com/0x0FACED/termshark/blob/master/docs/FAQ.md"
+	BugURL               string = "https://github.com/0x0FACED/termshark/issues/new?assignees=&labels=&template=bug_report.md&title="
+	FeatureURL           string = "https://github.com/0x0FACED/termshark/issues/new?assignees=&labels=&template=feature_request.md&title="
 	OriginalEnv          []string
 	ShouldSwitchTerminal bool
 	ShouldSwitchBack     bool

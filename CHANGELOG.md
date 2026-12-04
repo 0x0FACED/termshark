@@ -4,6 +4,23 @@
 
 ### Added
 
+- Added `install.sh` for non-root Linux/macOS installation with version selection, SHA-256 verification before unpacking, and `PATH`/`tshark` guidance; documented Windows zip installation.
+- Added fault-injection tests for empty/malformed/truncated PSML, TShark launch/exit failures, and truncated PDML/hexdump output.
+
+### Changed
+
+- Detached the Go module path to `github.com/0x0FACED/termshark/v2` and updated project URLs and release ldflags.
+
+### Fixed
+
+- Replaced panics and `log.Fatal` on empty `<structure>`, missing/non-numeric PSML frame numbers, and mismatched column counts with reported loader errors and clean process shutdown.
+- Reported TShark non-zero exit errors on empty PDML/hexdump output and truncated PDML/hexdump streams instead of marking incomplete cache entries as complete.
+- Ensured `loadPsmlSync` closes PSML stdout, cancels `tail` when PSML aborts, and waits for process monitor goroutines before signalling completion.
+
+## [2.5.0-rc.1] - 2026-12-04
+
+### Added
+
 - Better navigation defaults for the hex view, and some vim key integration (thanks @uzxmx).
 - GitHub Actions builds and tests pushes to `master` and publishes tagged releases with SHA-256 checksums.
 - Running `termshark` interactively without a source opens a capture interface picker instead of starting on interface 1.
@@ -182,7 +199,8 @@ termshark -i eth0 --tty=/dev/pts/5
 
 - Initial release.
 
-[Unreleased]: https://github.com/gcla/termshark/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.5.0-rc.1...HEAD
+[2.5.0-rc.1]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.1
 [1.0.0]: https://github.com/gcla/termshark/releases/tag/v1.0.0
 [2.0.0]: https://github.com/gcla/termshark/releases/tag/v2.0.0
 [2.0.3]: https://github.com/gcla/termshark/releases/tag/v2.0.3

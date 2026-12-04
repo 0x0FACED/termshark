@@ -15,9 +15,9 @@ import (
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/holder"
 	"github.com/gcla/gowid/widgets/terminal"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/widgets/fileviewer"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/widgets/fileviewer"
 	log "github.com/sirupsen/logrus"
 )
 

@@ -15,7 +15,7 @@ import (
 	"github.com/gcla/gowid/widgets/styled"
 	"github.com/gcla/gowid/widgets/table"
 	"github.com/gcla/gowid/widgets/text"
-	"github.com/gcla/termshark/v2/widgets/expander"
+	"github.com/0x0FACED/termshark/v2/widgets/expander"
 )
 
 //======================================================================

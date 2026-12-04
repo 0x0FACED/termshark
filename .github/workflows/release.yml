@@ -37,6 +37,7 @@ jobs:
             echo '::error::The tagged commit must be reachable from origin/master.'
             exit 1
           fi
+          sh scripts/release-notes.sh "$TAG" > /dev/null
 
   ci:
     needs: validate
@@ -54,6 +55,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Prepare release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: sh scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -64,7 +70,7 @@ jobs:
         uses: goreleaser/goreleaser-action@v7
         with:
           version: 'v2.20.4'
-          args: release --clean
+          args: release --clean --release-notes "${{ runner.temp }}/release-notes.md"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}

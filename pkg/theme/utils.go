@@ -18,7 +18,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 
-	_ "github.com/gcla/termshark/v2/assets/statik"
+	_ "github.com/0x0FACED/termshark/v2/assets/statik"
 )
 
 //======================================================================

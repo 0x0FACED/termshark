@@ -13,7 +13,7 @@ import (
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/list"
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2/widgets/withscrollbar"
+	"github.com/0x0FACED/termshark/v2/widgets/withscrollbar"
 	lru "github.com/hashicorp/golang-lru"
 )
 

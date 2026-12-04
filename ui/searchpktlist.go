@@ -10,7 +10,7 @@ import (
 
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2/widgets/search"
+	"github.com/0x0FACED/termshark/v2/widgets/search"
 )
 
 //======================================================================

@@ -21,8 +21,8 @@ import (
 
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/gwutil"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/pkg/format"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/format"
 	lru "github.com/hashicorp/golang-lru"
 	log "github.com/sirupsen/logrus"
 	fsnotify "gopkg.in/fsnotify/fsnotify.v1"
@@ -340,7 +340,11 @@ func (c *ParentLoader) RenewPsmlLoader() {
 		PsmlFinishedChan:    make(chan struct{}),
 		opt:                 c.opt,
 	}
-	packetCache, err := lru.New(c.opt.CacheSize)
+	cacheSize := c.opt.CacheSize
+	if cacheSize <= 0 {
+		cacheSize = 32
+	}
+	packetCache, err := lru.New(cacheSize)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -753,23 +757,15 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 
 	// Returns true if it's an error we should bring to user's attention
 	unexpectedPdmlError := func(err error) bool {
-		if pdmlCtx.Err() == nil {
-			if err != io.EOF {
-				if err, ok := err.(*xml.SyntaxError); !ok || err.Msg != "unexpected EOF" {
-					return true
-				}
-			}
+		if pdmlCtx.Err() == nil && err != io.EOF {
+			return true
 		}
 		return false
 	}
 
 	unexpectedPcapError := func(err error) bool {
-		if pcapCtx.Err() == nil {
-			if err != io.EOF {
-				if err, ok := err.(*xml.SyntaxError); !ok || err.Msg != "unexpected EOF" {
-					return true
-				}
-			}
+		if pcapCtx.Err() == nil && err != io.EOF {
+			return true
 		}
 		return false
 	}
@@ -998,8 +994,12 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			}
 
 			// The Wait has to come after the last read, which is above
-			pdmlCmd.Wait()
+			waitErr := pdmlCmd.Wait()
 			close(pdmlExited)
+			if waitErr != nil && !issuedKill && pdmlCtx.Err() == nil && stage2Ctx.Err() == nil {
+				readAllRequiredPdml = false
+				HandleError(PdmlCode, app, MakeUsefulError(pdmlCmd, waitErr), cb)
+			}
 
 			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
 				// never evict row 0
@@ -1068,16 +1068,18 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			re := regexp.MustCompile(`([0-9a-f][0-9a-f] )`)
 			rd := bufio.NewReader(pcapOut)
 			packet := make([]byte, 0)
+			var lastLine string
+			sawEOF := false
 
 			for {
 				line, err := rd.ReadString('\n')
 				if err != nil {
-					if !issuedKill && unexpectedPcapError(err) {
+					if err == io.EOF {
+						lastLine = line
+						sawEOF = true
+					} else if !issuedKill && unexpectedPcapError(err) {
 						err = fmt.Errorf("Could not read PCAP packet: %v", err)
 						HandleError(PdmlCode, app, err, cb)
-					}
-					if err == io.EOF {
-						readAllRequiredPcap = true
 					}
 					break
 				}
@@ -1114,8 +1116,17 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			}
 
 			// The Wait has to come after the last read, which is above
-			pcapCmd.Wait()
+			waitErr := pcapCmd.Wait()
 			close(pcapExited)
+			if waitErr != nil && !issuedKill && pcapCtx.Err() == nil && stage2Ctx.Err() == nil {
+				HandleError(PdmlCode, app, MakeUsefulError(pcapCmd, waitErr), cb)
+			} else if sawEOF {
+				if !issuedKill && pcapCtx.Err() == nil && stage2Ctx.Err() == nil && (len(packet) > 0 || strings.TrimSpace(lastLine) != "") {
+					HandleError(PdmlCode, app, fmt.Errorf("Could not read PCAP packet: truncated hexdump"), cb)
+				} else {
+					readAllRequiredPcap = true
+				}
+			}
 
 			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
 				// Keep the first block and the most recently cached end in RAM.
@@ -1167,16 +1178,18 @@ OuterLoop:
 			errFn(err)
 			return
 		}
-		defer watcher.Close()
 
 		file, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE, 0644)
 		if err != nil {
+			watcher.Close()
 			err = fmt.Errorf("Could not touch temporary pcap file %s: %v", filename, err)
 			errFn(err)
+			return
 		}
 		file.Close()
 
 		if err := watcher.Add(filename); err != nil {
+			watcher.Close()
 			err = fmt.Errorf("Could not set up watcher for %s: %v", filename, err)
 			errFn(err)
 			return
@@ -1185,14 +1198,10 @@ OuterLoop:
 		removeWatcher := func(file string) {
 			if watcher != nil {
 				watcher.Remove(file)
+				watcher.Close()
 				watcher = nil
 			}
 		}
-
-		// Make sure that no matter what happens from here on, the watcher is not leaked. But we'll remove
-		// it earlier under normal operation so that setting and removing watches with new loaders do not
-		// race.
-		defer removeWatcher(filename)
 
 	NotifyLoop:
 		for {
@@ -1208,14 +1217,17 @@ OuterLoop:
 					}
 				}
 			case err := <-watcher.Errors:
+				removeWatcher(filename)
 				err = fmt.Errorf("Unexpected watcher error for %s: %v", filename, err)
 				errFn(err)
 				return
 			case <-ctx.Done():
+				removeWatcher(filename)
 				return
 			}
 		}
 
+		removeWatcher(filename)
 		break OuterLoop
 	}
 }
@@ -1283,7 +1295,12 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			HandleBegin(PsmlCode, app, cb)
 		}))
 
+		var monWg sync.WaitGroup
+		psmlAborted := false
+
 		defer func(ch chan struct{}) {
+			monWg.Wait()
+
 			// This will signal goroutines using select on this channel to terminate - like
 			// ticker routines that update the packet list UI with new data every second.
 			close(p.PsmlFinishedChan)
@@ -1369,7 +1386,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 
 		//======================================================================
 		// Goroutine to track process state changes
+		monWg.Add(1)
 		termshark.TrackedGo(func() {
+			defer monWg.Done()
 			cancelledChan := p.psmlCtx.Done()
 			intCancelledChan := intPsmlCtx.Done()
 
@@ -1394,11 +1413,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				select {
 				case err = <-psmlTermChan:
 					state = Terminated
-					if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 {
+					if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !psmlAborted {
 						if err != nil {
-							if _, ok := err.(*exec.ExitError); ok {
-								HandleError(PsmlCode, app, MakeUsefulError(psmlCmd, err), cb)
-							}
+							HandleError(PsmlCode, app, MakeUsefulError(psmlCmd, err), cb)
 						}
 					}
 
@@ -1438,6 +1455,15 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			intPsmlCancelFn()
 			return
 		}
+
+		var closePsmlOutOnce sync.Once
+		closePsmlOut := func() {
+			closePsmlOutOnce.Do(func() {
+				psmlOut.Close()
+			})
+		}
+		defer closePsmlOut()
+		defer intPsmlCancelFn()
 
 		err = p.PsmlCmd.Start()
 		if err != nil {
@@ -1492,8 +1518,11 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			// tshark -i > tmp
 			// tail -f tmp | tshark -i - -t psml
 			// ^^^^^^^^^^^
+			monWg.Add(1)
 			termshark.TrackedGo(func() {
+				defer monWg.Done()
 				cancelledChan := p.tailCtx.Done()
+				intCancelledChan := intPsmlCtx.Done()
 
 				var err error
 				tailCmd := p.tailCmd
@@ -1518,11 +1547,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 						// Close the pipe so that the psml reader gets EOF and will also terminate;
 						// otherwise the PSML reader will block waiting for more data from the pipe
 						fifoPipeWriter.Close()
-						if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !e.TailStoppedDeliberately() {
+						if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !e.TailStoppedDeliberately() && !psmlAborted {
 							if err != nil {
-								if _, ok := err.(*exec.ExitError); ok {
-									HandleError(PsmlCode, app, MakeUsefulError(tailCmd, err), cb)
-								}
+								HandleError(PsmlCode, app, MakeUsefulError(tailCmd, err), cb)
 							}
 						}
 
@@ -1532,11 +1559,17 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 							kill()
 						}
 
+					case <-intCancelledChan:
+						intCancelledChan = nil
+						if state == Started {
+							kill()
+						}
+
 					case pid := <-pidChan:
 						pidChan = nil
 						if pid != 0 {
 							state = Started
-							if cancelledChan == nil {
+							if cancelledChan == nil || intCancelledChan == nil {
 								kill()
 							}
 						}
@@ -1562,6 +1595,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					p.tailCancelFn() // needed to end the goroutine, end if tailcmd has not started
 				},
 			)
+			if intPsmlCtx.Err() != nil {
+				return
+			}
 
 			log.Infof("Starting Tail command: %v", p.tailCmd)
 
@@ -1595,8 +1631,11 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				close(ch)
 			}
 
-			// This will kill the tail process if there is one
-			intPsmlCancelFn() // stop the ticker
+			closePsmlOut()
+			// Kill running processes immediately if we aborted due to malformed PSML or cancellation.
+			if psmlAborted || intPsmlCtx.Err() != nil {
+				intPsmlCancelFn()
+			}
 		}(p.startStage2Chan)
 
 		d := xml.NewDecoder(psmlOut)
@@ -1621,14 +1660,17 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 		ready := false
 		empty := true
 		structure := false
+	xmlLoop:
 		for {
 			if intPsmlCtx.Err() != nil {
+				psmlAborted = true
 				break
 			}
 			tok, err := d.Token()
 			if err != nil {
 				// gcla later todo - LoadWasCancelled is checked outside of the main goroutine here
 				if err != io.EOF && !e.LoadWasCancelled() {
+					psmlAborted = true
 					err = fmt.Errorf("Could not read PSML data: %v", err)
 					HandleError(PsmlCode, app, err, cb)
 				}
@@ -1640,21 +1682,34 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				case "structure":
 					structure = false
 					p.Lock()
+					if len(p.packetPsmlHeaders) == 0 {
+						p.Unlock()
+						psmlAborted = true
+						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: empty structure header"), cb)
+						break xmlLoop
+					}
 					// Don't keep the first column - we add on column number to all PSML
 					// loads whether or not the user wants it to track table number -> packet
 					// number. This is then stripped from the columns shown to the user.
 					p.packetPsmlHeaders = p.packetPsmlHeaders[1:]
 					p.Unlock()
 				case "packet":
-					p.Lock()
-
+					if len(curPsml) == 0 {
+						psmlAborted = true
+						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: packet missing frame number"), cb)
+						break xmlLoop
+					}
 					// Track the mapping of packet number <section>12</section> to position
 					// in the table e.g. 5th element. This is so that I can jump to the correct
 					// row with marks even if a filter is currently applied.
 					pidx, err = strconv.Atoi(curPsml[0])
 					if err != nil {
-						log.Fatal(err)
+						psmlAborted = true
+						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: invalid frame number %q: %v", curPsml[0], err), cb)
+						break xmlLoop
 					}
+
+					p.Lock()
 					p.PacketNumberMap[pidx] = len(p.packetPsmlData)
 					p.PacketNumberOrder[ppidx] = pidx
 					ppidx = pidx
@@ -1671,8 +1726,12 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 
 					for i, ct := range curCounts[1:] {
 						// skip the first one - that's not displayed in the UI. We always have element 0 as No.
-						p.packetAverageLength[i].update(ct)
-						p.packetMaxLength[i].update(ct)
+						if i < len(p.packetAverageLength) {
+							p.packetAverageLength[i].update(ct)
+						}
+						if i < len(p.packetMaxLength) {
+							p.packetMaxLength[i].update(ct)
+						}
 					}
 
 					p.packetPsmlColors = append(p.packetPsmlColors, PacketColors{

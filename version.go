@@ -4,7 +4,7 @@
 
 package termshark
 
-var Version string = "v2.4.0+"
+var Version string = "v2.5.0-rc.1+"
 
 //======================================================================
 // Local Variables:

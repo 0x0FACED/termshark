@@ -12,9 +12,9 @@ import (
 
 	"github.com/gcla/gowid"
 	"github.com/gcla/gowid/widgets/table"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/configs/profiles"
-	"github.com/gcla/termshark/v2/pkg/pcap"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -111,27 +111,29 @@ func (t updatePacketViews) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
 	log.Infof("Load operation complete")
 }
 
+func formatLoaderError(err error) string {
+	if kverr, ok := err.(gowid.KeyValueError); ok {
+		return termshark.KeyValueErrorString(kverr)
+	}
+	return fmt.Sprintf("%v", err)
+}
+
 func (t updatePacketViews) OnError(code pcap.HandlerCode, app gowid.IApp, err error) {
 	if code&pcap.PsmlCode == 0 {
 		return
 	}
 	log.Error(err)
 	if !Running {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", formatLoaderError(err))
 		RequestQuit()
-	} else {
-		if !profiles.ConfBool("main.suppress-tshark-errors", true) {
-			var errstr string
-			if kverr, ok := err.(gowid.KeyValueError); ok {
-				errstr = termshark.KeyValueErrorString(kverr)
-			} else {
-				errstr = fmt.Sprintf("%v", err)
+	} else if app != nil {
+		app.Run(gowid.RunFunction(func(app gowid.IApp) {
+			if !profiles.ConfBool("main.suppress-tshark-errors", true) {
+				OpenLongError(formatLoaderError(err), app)
 			}
-
-			OpenLongError(errstr, app)
-		}
-		StopEmptyStructViewTimer()
-		StopEmptyHexViewTimer()
+			StopEmptyStructViewTimer()
+			StopEmptyHexViewTimer()
+		}))
 	}
 }
 
@@ -367,9 +369,9 @@ func (s SetStructWidgets) OnError(code pcap.HandlerCode, app gowid.IApp, err err
 	// Hack to avoid picking up errors at other parts of the load
 	// cycle. There should be specific handlers for specific errors.
 	if s.Ld.PdmlLoader.IsLoading() {
-		if !profiles.ConfBool("main.suppress-tshark-errors", true) {
+		if !profiles.ConfBool("main.suppress-tshark-errors", true) && app != nil {
 			app.Run(gowid.RunFunction(func(app gowid.IApp) {
-				OpenLongError(fmt.Sprintf("%v", err), app)
+				OpenLongError(formatLoaderError(err), app)
 			}))
 		}
 	}

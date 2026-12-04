@@ -22,10 +22,10 @@ import (
 	"github.com/gcla/gowid/widgets/table"
 	"github.com/gcla/gowid/widgets/text"
 	"github.com/gcla/gowid/widgets/vpadding"
-	"github.com/gcla/termshark/v2/pkg/shark"
-	"github.com/gcla/termshark/v2/pkg/shark/wiresharkcfg"
-	"github.com/gcla/termshark/v2/widgets/filter"
-	"github.com/gcla/termshark/v2/widgets/number"
+	"github.com/0x0FACED/termshark/v2/pkg/shark"
+	"github.com/0x0FACED/termshark/v2/pkg/shark/wiresharkcfg"
+	"github.com/0x0FACED/termshark/v2/widgets/filter"
+	"github.com/0x0FACED/termshark/v2/widgets/number"
 	log "github.com/sirupsen/logrus"
 )
 

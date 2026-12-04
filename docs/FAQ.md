@@ -140,28 +140,22 @@ remapped colors as the closest match to a theme's color - resulting in incorrect
 If you don't have the source, clone it like this:
 
 ```bash
-$ git clone https://github.com/gcla/termshark
+$ git clone https://github.com/0x0FACED/termshark
 ```
 
-You'll get best results with the latest version of Golang - 1.15 as I write this - but anything >= 1.12 will work. 
-
-Set your environment:
-
-```bash
-$ export GO111MODULE=on
-```
+You'll get best results with a recent version of Go (1.26+).
 
 Change to the termshark dir and type 
 
 ```bash
 $ go generate ./...
-$ go install ./...
+$ go install ./cmd/termshark
 ```
 
-The generate step is only necessary if you have changed any files under `termshark/assets/themes/`. If not, just run
+The generate step is only necessary if you have changed any files under `assets/themes/`. If not, just run
 
 ```bash
-$ go install ./...
+$ go install ./cmd/termshark
 ```
 
 Termshark will be installed as `~/go/bin/termshark`.

@@ -17,12 +17,12 @@ import (
 	"github.com/gcla/gowid/widgets/selectable"
 	"github.com/gcla/gowid/widgets/styled"
 	"github.com/gcla/gowid/widgets/text"
-	"github.com/gcla/termshark/v2"
-	"github.com/gcla/termshark/v2/widgets/appkeys"
-	"github.com/gcla/termshark/v2/widgets/framefocus"
-	"github.com/gcla/termshark/v2/widgets/minibuffer"
-	"github.com/gcla/termshark/v2/widgets/scrollabletext"
-	"github.com/gcla/termshark/v2/widgets/withscrollbar"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/widgets/appkeys"
+	"github.com/0x0FACED/termshark/v2/widgets/framefocus"
+	"github.com/0x0FACED/termshark/v2/widgets/minibuffer"
+	"github.com/0x0FACED/termshark/v2/widgets/scrollabletext"
+	"github.com/0x0FACED/termshark/v2/widgets/withscrollbar"
 )
 
 //======================================================================

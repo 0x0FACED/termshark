@@ -12,15 +12,22 @@ go test -mod=readonly -race -tags=tshark -count=1 -timeout=90s ./pkg/pcap
 
 The `tshark`-tagged loader tests run real TShark against a checked-in pcap with Go's race detector. They require a C compiler for `-race`, but do not capture live traffic or require capture privileges.
 
-In the fork, enable GitHub Actions if prompted. Once CI is green, tag the intended `master` commit with an unused `v`-prefixed SemVer version. For example, to release the current remote tip:
+In the fork, enable GitHub Actions if prompted. Before tagging a release, update [CHANGELOG.md](../CHANGELOG.md) with a non-empty section matching the exact version, for example `## [2.5.0-rc.2] - YYYY-MM-DD`. Commit it to `master` and wait for CI to pass. Then tag the intended `master` commit with an unused `v`-prefixed SemVer version. For example, to release the current remote tip:
 
 ```bash
 git fetch origin
-git tag -a v2.4.1 origin/master -m "v2.4.1"
-git push origin refs/tags/v2.4.1
+git tag -a v2.5.0-rc.2 origin/master -m "v2.5.0-rc.2"
+git push origin refs/tags/v2.5.0-rc.2
 ```
 
-The [release workflow](../.github/workflows/release.yml) rejects tags outside `master` history and reruns CI on the tagged commit. It then publishes archives and `checksums.txt` (SHA-256) to the fork's GitHub Releases. Tags such as `v2.4.1-rc.1` publish as prereleases. Ordinary pushes do not publish anything.
+The [release workflow](../.github/workflows/release.yml) rejects tags outside `master` history or without matching changelog notes. It reruns CI on the tagged commit, then publishes those notes, the archives, and `checksums.txt` (SHA-256) to the fork's GitHub Releases. Tags such as `v2.5.0-rc.2` publish as prereleases. Ordinary pushes do not publish anything.
+
+To correct the notes on an already published release without moving its tag or rebuilding its archives, use GitHub's release editor or run this after signing in with `gh auth login`:
+
+```bash
+notes=$(sh scripts/release-notes.sh v2.5.0-rc.1) &&
+  gh release edit v2.5.0-rc.1 --repo 0x0FACED/termshark --notes "$notes"
+```
 
 To build the archives locally without publishing, use GoReleaser v2.20.4 from the repository root. `--clean` replaces the local `dist/` directory:
 

@@ -10,7 +10,7 @@ import (
 	"github.com/gcla/gowid/widgets/columns"
 	"github.com/gcla/gowid/widgets/holder"
 	"github.com/gcla/gowid/widgets/menu"
-	"github.com/gcla/termshark/v2/ui/menuutil"
+	"github.com/0x0FACED/termshark/v2/ui/menuutil"
 	"github.com/gdamore/tcell/v2"
 )
 

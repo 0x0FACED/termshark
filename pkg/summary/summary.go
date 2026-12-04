@@ -9,7 +9,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/gcla/termshark/v2"
+	"github.com/0x0FACED/termshark/v2"
 )
 
 //======================================================================

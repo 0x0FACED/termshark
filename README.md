@@ -21,27 +21,51 @@ If you're debugging on a remote machine with a large pcap and no desire to scp i
 
 tshark has many more features that termshark doesn't expose yet! See [What's Next](docs/FAQ.md#whats-next).
 
-## Install Packages
+## Installation
 
-Termshark is pre-packaged for the following platforms: [Arch Linux](docs/Packages.md#arch-linux), [Debian (unstable)](docs/Packages.md#debian), [FreeBSD](docs/Packages.md#freebsd), [Homebrew](docs/Packages.md#homebrew), [MacPorts](docs/Packages.md#macports), [Kali Linux](docs/Packages.md#kali-linux), [NixOS](docs/Packages.md#nixos), [SnapCraft](docs/Packages.md#snapcraft), [Termux (Android)](docs/Packages.md#termux-android) and [Ubuntu](docs/Packages.md#ubuntu).
+### Linux and macOS (recommended)
 
-## Building
-
-Termshark uses Go modules. Set `GO111MODULE=on` then run:
+Install the latest release into `~/.local/bin` without `sudo` (verifies SHA-256 before unpacking):
 
 ```bash
-go install github.com/gcla/termshark/v2/cmd/termshark@v2.4.0
+curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh
 ```
 
-For versions of Go between 1.14 and 1.17, use
+To install a specific version or pre-release (for example `v2.5.0-rc.1`) or choose a custom directory:
 
 ```bash
-go get github.com/gcla/termshark/v2/cmd/termshark
+curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.5.0-rc.1
+curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --dir ~/bin
 ```
 
-Then add ```~/go/bin/``` to your ```PATH```.
+### Windows
 
-For all packet analysis, termshark depends on tshark from the Wireshark project. Make sure ```tshark``` is in your ```PATH```.
+Windows builds are published as `.zip` archives on the [fork's GitHub Releases](https://github.com/0x0FACED/termshark/releases) (verified against `checksums.txt`):
+
+```powershell
+# PowerShell: download, verify SHA-256, and extract termshark.exe
+$ver = "2.5.0-rc.1"
+$zip = "termshark_${ver}_windows_x64.zip"
+$base = "https://github.com/0x0FACED/termshark/releases/download/v${ver}"
+Invoke-WebRequest "$base/$zip" -OutFile $zip
+Invoke-WebRequest "$base/checksums.txt" -OutFile checksums.txt
+$expected = (Select-String -Path checksums.txt -Pattern "\s+$zip$").Line.Split()[0].ToLower()
+$actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw "SHA-256 mismatch" }
+Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\termshark" -Force
+```
+
+Add `"$env:LOCALAPPDATA\Programs\termshark\termshark_${ver}_windows_x64"` (or move `termshark.exe` into a directory already on your `PATH`), and ensure [Wireshark](https://www.wireshark.org/download.html) (`tshark.exe`) is installed and on `PATH`.
+
+### From Source (Go 1.26+)
+
+```bash
+go install github.com/0x0FACED/termshark/v2/cmd/termshark@latest
+```
+
+Then add `~/go/bin/` to your `PATH`.
+
+For all packet analysis, termshark depends on `tshark` from the Wireshark project. Make sure `tshark` is in your `PATH`.
 
 ## Quick Start
 
