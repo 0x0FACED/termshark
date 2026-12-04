@@ -148,7 +148,7 @@ type ParentLoader struct {
 
 	cmds ILoaderCmds
 
-	tailStoppedDeliberately bool // true if tail is stopped because its packet feed has run out
+	tailStoppedDeliberately uint32 // non-zero if tail is stopped because its packet feed has run out
 
 	psrcs         []IPacketSource // The canonical struct for the loader's current packet source.
 	displayFilter string
@@ -400,7 +400,7 @@ func (p *ParentLoader) PsmlStoppedDeliberately() bool {
 }
 
 func (p *ParentLoader) TailStoppedDeliberately() bool {
-	return p.tailStoppedDeliberately
+	return atomic.LoadUint32(&p.tailStoppedDeliberately) != 0
 }
 
 func (p *ParentLoader) LoadWasCancelled() bool {
@@ -1837,7 +1837,7 @@ func (c *PsmlLoader) PacketCacheFn() *lru.Cache { // i -> [pdml(i * 1000)..pdml(
 
 // Assumes this is a clean stop, not an error
 func (p *ParentLoader) stopTail() {
-	p.tailStoppedDeliberately = true
+	atomic.StoreUint32(&p.tailStoppedDeliberately, 1)
 	if p.tailCancelFn != nil {
 		p.tailCancelFn()
 	}
@@ -2137,21 +2137,24 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 // which will trigger the psml reading process to shut down, and termshark
 // will turn off its loading UI.
 func (i *InterfaceLoader) checkAllBytesRead(e iTailCommand, cb interface{}, app gowid.IApp) {
+	i.Lock()
 	cancel := false
 	if !i.totalFifoBytesWritten.IsNone() && !i.totalFifoBytesRead.IsNone() {
 		if i.totalFifoBytesRead.Val() == i.totalFifoBytesWritten.Val() {
 			cancel = true
 		}
 	}
-	if i.fifoError != nil {
+	fifoErr := i.fifoError
+	if fifoErr != nil {
 		cancel = true
 	}
+	i.Unlock()
 
 	// if there was a fifo error, OR we have read all the bytes that were written, then
 	// we need to stop the tail command
 	if cancel {
-		if i.fifoError != nil {
-			err := fmt.Errorf("Fifo error: %v", i.fifoError)
+		if fifoErr != nil {
+			err := fmt.Errorf("Fifo error: %v", fifoErr)
 			HandleError(IfaceCode, app, err, cb)
 		}
 

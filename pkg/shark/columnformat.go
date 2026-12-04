@@ -219,7 +219,11 @@ func InitValidColumns() error {
 }
 
 func (w *ColumnsFromTshark) InitFromCache() error {
-	newer, err := termshark.FileNewerThan(termshark.CacheFile(tsharkColumnsCache), termshark.DirOfPathCommandUnsafe(termshark.TSharkBin()))
+	tsharkPath, err := termshark.DirOfPathCommand(termshark.TSharkBin())
+	if err != nil {
+		return err
+	}
+	newer, err := termshark.FileNewerThan(termshark.CacheFile(tsharkColumnsCache), tsharkPath)
 	if err != nil {
 		return err
 	}

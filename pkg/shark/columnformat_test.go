@@ -4,6 +4,7 @@
 package shark
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,4 +49,15 @@ func TestParseTsharkColumnFormats(t *testing.T) {
 			}, parseTsharkColumnFormats([]byte(tt.out)))
 		})
 	}
+}
+
+func TestInitFromCacheMissingTSharkNoPanic(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("PATH", t.TempDir())
+
+	fields := &ColumnsFromTshark{}
+	err := fields.InitFromCache()
+	require.Error(t, err)
 }

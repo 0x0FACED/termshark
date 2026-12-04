@@ -773,3 +773,133 @@ func TestFaultTruncatedStage2Output(t *testing.T) {
 		require.False(t, ce.PcapComplete)
 	})
 }
+
+func TestLiveFifoByteTrackingStopsTailCleanly(t *testing.T) {
+	tmpFile := filepath.Join(t.TempDir(), "live.pcap")
+	payload := []byte("0123456789abcdef")
+
+	ifaceDone := make(chan struct{})
+	ifaceCmd := &liveTestIfaceCmd{
+		tmpFile: tmpFile,
+		payload: payload,
+		done:    ifaceDone,
+	}
+
+	tailCmd := newBlockingCommand("tail-live-ok", "", 502)
+	tailCmd.closeStdoutOnKill = false
+	wrappedTail := &liveTestTailCmd{
+		fakeCommand: tailCmd,
+		payload:     payload,
+	}
+
+	psmlOutPR, psmlOutPW := io.Pipe()
+	psmlCmd := &liveTestPsmlCmd{
+		pr: psmlOutPR,
+		pw: psmlOutPW,
+		xml: `<psml><structure><section>No.</section><section>Info</section></structure>` +
+			`<packet><section>1</section><section>live pkt</section></packet></psml>`,
+	}
+
+	h := newFaultLoader(t, &faultCommands{
+		iface: func([]string, string, string) IBasicCommand { return ifaceCmd },
+		tail:  func(string) ITailCommand { return wrappedTail },
+		psml: func(src interface{}, _ string) IPcapCommand {
+			psmlCmd.stdin, _ = src.(io.Reader)
+			return psmlCmd
+		},
+	})
+
+	cb := newFaultCallbacks(PsmlCode)
+	require.NoError(t, h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb, nil))
+
+	h.pump(t, "live fifo completion", cb.done, h.ops)
+	require.Empty(t, cb.Errors())
+	require.Equal(t, 1, h.NumLoaded())
+
+	select {
+	case <-tailCmd.waitCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tail was not stopped and waited after all FIFO bytes were read")
+	}
+	_, tailWaited, tailKilled, _ := tailCmd.snapshot()
+	require.True(t, tailKilled)
+	require.True(t, tailWaited)
+}
+
+type liveTestIfaceCmd struct {
+	tmpFile string
+	payload []byte
+	done    chan struct{}
+}
+
+func (c *liveTestIfaceCmd) String() string          { return "live-iface" }
+func (c *liveTestIfaceCmd) Pid() int                { return 501 }
+func (c *liveTestIfaceCmd) Kill() error             { return nil }
+func (c *liveTestIfaceCmd) StderrSummary() []string { return nil }
+func (c *liveTestIfaceCmd) Start() error {
+	go func() {
+		defer close(c.done)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(c.tmpFile); err == nil {
+				_ = os.WriteFile(c.tmpFile, c.payload, 0644)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	return nil
+}
+func (c *liveTestIfaceCmd) Wait() error {
+	<-c.done
+	return nil
+}
+
+type liveTestTailCmd struct {
+	*fakeCommand
+	payload []byte
+	out     io.Writer
+}
+
+func (c *liveTestTailCmd) SetStdout(w io.Writer) { c.out = w }
+func (c *liveTestTailCmd) Start() error {
+	if err := c.fakeCommand.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = c.out.Write(c.payload)
+	}()
+	return nil
+}
+
+type liveTestPsmlCmd struct {
+	stdin io.Reader
+	pr    *io.PipeReader
+	pw    *io.PipeWriter
+	xml   string
+	done  chan struct{}
+}
+
+func (c *liveTestPsmlCmd) String() string          { return "live-psml" }
+func (c *liveTestPsmlCmd) Pid() int                { return 503 }
+func (c *liveTestPsmlCmd) Kill() error             { _ = c.pw.Close(); return nil }
+func (c *liveTestPsmlCmd) StderrSummary() []string { return nil }
+func (c *liveTestPsmlCmd) StdoutReader() (io.ReadCloser, error) {
+	return c.pr, nil
+}
+func (c *liveTestPsmlCmd) Start() error {
+	c.done = make(chan struct{})
+	go func() {
+		defer close(c.done)
+		if c.stdin != nil {
+			_, _ = io.Copy(io.Discard, c.stdin)
+		}
+		_, _ = io.WriteString(c.pw, c.xml)
+		_ = c.pw.Close()
+	}()
+	return nil
+}
+func (c *liveTestPsmlCmd) Wait() error {
+	<-c.done
+	return nil
+}

@@ -109,14 +109,22 @@ func ConfStringFrom(v *viper.Viper, vd *viper.Viper, name string, def string) st
 }
 
 func SetConf(name string, val interface{}) {
-	SetConfIn(Current(), name, val)
+	_ = SetConfInErr(Current(), name, val)
+}
+
+func SetConfErr(name string, val interface{}) error {
+	return SetConfInErr(Current(), name, val)
 }
 
 func SetConfIn(v *viper.Viper, name string, val interface{}) {
+	_ = SetConfInErr(v, name, val)
+}
+
+func SetConfInErr(v *viper.Viper, name string, val interface{}) error {
 	confMutex.Lock()
 	defer confMutex.Unlock()
 	v.Set(name, val)
-	v.WriteConfig()
+	return v.WriteConfig()
 }
 
 func ConfStrings(name string) []string {
@@ -237,7 +245,9 @@ func CopyToAndUse(name string) error {
 	}
 
 	vProfile.SetConfigFile(filepath.Join(dir, "termshark.toml"))
-	vProfile.WriteConfig()
+	if err := vProfile.WriteConfig(); err != nil {
+		return err
+	}
 
 	return Use(name)
 }

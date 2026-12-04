@@ -121,6 +121,14 @@ type ISavedData interface {
 func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, app gowid.IApp, cb interface{}) {
 	c.streamCtx, c.streamCancelFn = context.WithCancel(c.mainCtx)
 
+	var monWg sync.WaitGroup
+	defer func() {
+		monWg.Wait()
+		app.Run(gowid.RunFunction(func(app gowid.IApp) {
+			pcap.HandleEnd(pcap.StreamCode, app, cb)
+		}))
+	}()
+
 	procChan := make(chan int)
 	pid := 0
 
@@ -133,8 +141,11 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 	c.streamCmd = c.cmds.Stream(pcapf, proto, idx)
 
 	termChan := make(chan error)
+	streamAborted := false
 
+	monWg.Add(1)
 	termshark.TrackedGo(func() {
+		defer monWg.Done()
 		var err error
 		origCmd := c.streamCmd
 		cancelled := c.streamCtx.Done()
@@ -153,10 +164,8 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 			select {
 			case err = <-termChan:
 				state = pcap.Terminated
-				if !c.SuppressErrors && err != nil {
-					if _, ok := err.(*exec.ExitError); ok {
-						pcap.HandleError(pcap.StreamCode, app, pcap.MakeUsefulError(c.streamCmd, err), cb)
-					}
+				if !c.SuppressErrors && !streamAborted && err != nil {
+					pcap.HandleError(pcap.StreamCode, app, pcap.MakeUsefulError(c.streamCmd, err), cb)
 				}
 
 			case pid := <-procChan:
@@ -186,15 +195,13 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 		pcap.HandleError(pcap.StreamCode, app, err, cb)
 		return
 	}
+	var closeOutOnce sync.Once
+	closeOut := func() { closeOutOnce.Do(func() { streamOut.Close() }) }
+	defer closeOut()
 
 	app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		pcap.HandleBegin(pcap.StreamCode, app, cb)
 	}))
-	defer func() {
-		app.Run(gowid.RunFunction(func(app gowid.IApp) {
-			pcap.HandleEnd(pcap.StreamCode, app, cb)
-		}))
-	}()
 
 	err = c.streamCmd.Start()
 	if err != nil {
@@ -205,6 +212,9 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 
 	log.Infof("Started stream reassembly command %v with pid %d", c.streamCmd, c.streamCmd.Pid())
 
+	defer func() {
+		c.streamCancelFn()
+	}()
 	defer func() {
 		termChan <- c.streamCmd.Wait()
 	}()
@@ -219,15 +229,22 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 	func() {
 		_, err := ParseReader("", streamOut, ops...)
 		if err != nil {
+			streamAborted = true
 			log.Warnf("Stream parser reported error: %v", err)
+			c.streamCancelFn()
 		}
+		closeOut()
 	}()
-
-	c.streamCancelFn()
 }
 
 func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, app gowid.IApp, cb IIndexerCallbacks) {
 	res := false
+
+	var monWg sync.WaitGroup
+	defer func() {
+		monWg.Wait()
+		cb.AfterIndexEnd(res)
+	}()
 
 	procChan := make(chan int)
 	pid := 0
@@ -247,10 +264,15 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, ap
 		pcap.HandleError(pcap.StreamCode, app, err, cb)
 		return
 	}
+	var closeOutOnce sync.Once
+	closeOut := func() { closeOutOnce.Do(func() { streamOut.Close() }) }
+	defer closeOut()
 
 	procWaitChan := make(chan error, 1)
+	monWg.Add(1)
 
 	termshark.TrackedGo(func() {
+		defer monWg.Done()
 		var err error
 		cancelledChan := c.indexerCtx.Done()
 		procChan := procChan
@@ -269,11 +291,9 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, ap
 			case err = <-procWaitChan:
 				state = pcap.Terminated
 				if !c.SuppressErrors && err != nil {
-					if _, ok := err.(*exec.ExitError); ok {
-						pcap.HandleError(pcap.StreamCode, app, pcap.MakeUsefulError(c.indexerCmd, err), cb)
-					}
+					pcap.HandleError(pcap.StreamCode, app, pcap.MakeUsefulError(c.indexerCmd, err), cb)
 				}
-				streamOut.Close()
+				closeOut()
 
 			case pid := <-procChan:
 				procChan = nil
@@ -299,10 +319,6 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, ap
 		}
 	}, Goroutinewg)
 
-	defer func() {
-		cb.AfterIndexEnd(res)
-	}()
-
 	err = c.indexerCmd.Start()
 	if err != nil {
 		err = fmt.Errorf("Error starting stream indexer %v: %v", c.indexerCmd, err)
@@ -320,6 +336,10 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, ap
 	procChan <- pid
 
 	res = decodeStreamXml(streamOut, proto, c.indexerCtx, cb)
+	closeOut()
+	if !res {
+		c.indexerCancelFn()
+	}
 }
 
 func decodeStreamXml(streamOut io.Reader, proto string, ctx context.Context, cb ITrackPayload) bool {
@@ -338,8 +358,8 @@ func decodeStreamXml(streamOut io.Reader, proto string, ctx context.Context, cb 
 		if tokenErr != nil {
 			if tokenErr == io.EOF {
 				res = true
-				break
 			}
+			break
 		}
 		switch t := t.(type) {
 		case xml.EndElement:

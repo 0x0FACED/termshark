@@ -12,6 +12,7 @@ import (
 	"io"
 
 	"github.com/mreiferson/go-snappystream"
+	log "github.com/sirupsen/logrus"
 )
 
 //======================================================================
@@ -46,13 +47,16 @@ func (p GzippedPdmlPacket) Packet() PdmlPacket {
 func (p GzippedPdmlPacket) Uncompress() PdmlPacket {
 	greader, err := gzip.NewReader(&p.Data)
 	if err != nil {
-		panic(err)
+		log.Errorf("Could not open gzipped PDML packet: %v", err)
+		return PdmlPacket{}
 	}
+	defer greader.Close()
 	decoder := gob.NewDecoder(greader)
 	var res PdmlPacket
 	err = decoder.Decode(&res)
 	if err != nil {
-		panic(err)
+		log.Errorf("Could not decode gzipped PDML packet: %v", err)
+		return PdmlPacket{}
 	}
 
 	return res
@@ -62,11 +66,14 @@ func GzipPdmlPacket(p PdmlPacket) IPdmlPacket {
 	res := GzippedPdmlPacket{}
 	gwriter := gzip.NewWriter(&res.Data)
 	encoder := gob.NewEncoder(gwriter)
-	err := encoder.Encode(p)
-	if err != nil {
-		panic(err)
+	if err := encoder.Encode(p); err != nil {
+		log.Errorf("Could not encode gzipped PDML packet: %v", err)
+		return p
 	}
-	gwriter.Close()
+	if err := gwriter.Close(); err != nil {
+		log.Errorf("Could not finalize gzipped PDML packet: %v", err)
+		return p
+	}
 	return res
 }
 
@@ -84,37 +91,51 @@ func (p SnappiedPdmlPacket) Packet() PdmlPacket {
 
 func (p SnappiedPdmlPacket) Uncompress() PdmlPacket {
 	var res PdmlPacket
-	UnsnappyMe(&res, &p.Data)
+	if err := unsnappy(&res, &p.Data); err != nil {
+		log.Errorf("Could not decode snappy PDML packet: %v", err)
+		return PdmlPacket{}
+	}
 	return res
 }
 
 func SnappyPdmlPacket(p PdmlPacket) IPdmlPacket {
 	res := SnappiedPdmlPacket{}
-	SnappyMe(p, &res.Data)
+	if err := snappy(p, &res.Data); err != nil {
+		log.Errorf("Could not encode snappy PDML packet: %v", err)
+		return p
+	}
 	return res
 }
 
-//======================================================================
+func snappy(p interface{}, w io.Writer) error {
+	gwriter := snappystream.NewBufferedWriter(w)
+	encoder := gob.NewEncoder(gwriter)
+	if err := encoder.Encode(p); err != nil {
+		return err
+	}
+	return gwriter.Close()
+}
+
+func unsnappy(res interface{}, r io.Reader) error {
+	greader := snappystream.NewReader(r, false)
+	decoder := gob.NewDecoder(greader)
+	return decoder.Decode(res)
+}
 
 // SnappyMe compresses the object within interface p to the
 // writer w.
 func SnappyMe(p interface{}, w io.Writer) {
-	gwriter := snappystream.NewBufferedWriter(w)
-	encoder := gob.NewEncoder(gwriter)
-	if err := encoder.Encode(p); err != nil {
-		panic(err)
+	if err := snappy(p, w); err != nil {
+		log.Errorf("Could not snappy-encode payload: %v", err)
 	}
-	gwriter.Close()
 }
 
 // UnsnappyMe decompresses from reader r into res. Afterwards,
 // res will be an interface whose type is a pointer to whatever
 // was serialized in the first place.
 func UnsnappyMe(res interface{}, r io.Reader) {
-	greader := snappystream.NewReader(r, false)
-	decoder := gob.NewDecoder(greader)
-	if err := decoder.Decode(res); err != nil {
-		panic(err)
+	if err := unsnappy(res, r); err != nil {
+		log.Errorf("Could not snappy-decode payload: %v", err)
 	}
 }
 

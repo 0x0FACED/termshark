@@ -88,6 +88,20 @@ func (c *Loader) StartLoad(pcap string, app gowid.IApp, cb ICapinfoCallbacks) {
 func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallbacks) {
 	c.capinfoCtx, c.capinfoCancelFn = context.WithCancel(c.mainCtx)
 
+	var monWg sync.WaitGroup
+	success := false
+	begun := false
+
+	defer func() {
+		monWg.Wait()
+		cb.AfterCapinfoEnd(success)
+		if begun {
+			app.Run(gowid.RunFunction(func(app gowid.IApp) {
+				pcap.HandleEnd(pcap.CapinfoCode, app, cb)
+			}))
+		}
+	}()
+
 	procChan := make(chan int)
 	pid := 0
 
@@ -100,8 +114,10 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 	c.capinfoCmd = c.cmds.Capinfo(pcapf)
 
 	termChan := make(chan error)
+	monWg.Add(1)
 
 	termshark.TrackedGo(func() {
+		defer monWg.Done()
 		var err error
 		cmd := c.capinfoCmd
 		cancelledChan := c.capinfoCtx.Done()
@@ -121,9 +137,7 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 			case err = <-termChan:
 				state = pcap.Terminated
 				if !c.SuppressErrors && err != nil {
-					if _, ok := err.(*exec.ExitError); ok {
-						pcap.HandleError(pcap.CapinfoCode, app, pcap.MakeUsefulError(c.capinfoCmd, err), cb)
-					}
+					pcap.HandleError(pcap.CapinfoCode, app, pcap.MakeUsefulError(c.capinfoCmd, err), cb)
 				}
 
 			case pid := <-procChan:
@@ -153,19 +167,14 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 		pcap.HandleError(pcap.CapinfoCode, app, err, cb)
 		return
 	}
+	var closeOutOnce sync.Once
+	closeOut := func() { closeOutOnce.Do(func() { capinfoOut.Close() }) }
+	defer closeOut()
 
-	defer func() {
-		cb.AfterCapinfoEnd(true)
-	}()
-
+	begun = true
 	app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		pcap.HandleBegin(pcap.CapinfoCode, app, cb)
 	}))
-	defer func() {
-		app.Run(gowid.RunFunction(func(app gowid.IApp) {
-			pcap.HandleEnd(pcap.CapinfoCode, app, cb)
-		}))
-	}()
 
 	err = c.capinfoCmd.Start()
 	if err != nil {
@@ -176,19 +185,24 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 
 	log.Infof("Started capinfo command %v with pid %d", c.capinfoCmd, c.capinfoCmd.Pid())
 
-	termshark.TrackedGo(func() {
-		termChan <- c.capinfoCmd.Wait()
-	}, Goroutinewg)
+	var readErr error
+	var buf bytes.Buffer
+	defer c.capinfoCancelFn()
+	defer func() {
+		closeOut()
+		waitErr := c.capinfoCmd.Wait()
+		if readErr == nil && waitErr == nil && c.capinfoCtx.Err() == nil {
+			success = true
+			cb.OnCapinfoData(buf.String())
+		}
+		termChan <- waitErr
+	}()
 
 	pid = c.capinfoCmd.Pid()
 	procChan <- pid
 
-	buf := new(bytes.Buffer)
-	buf.ReadFrom(capinfoOut)
-
-	cb.OnCapinfoData(buf.String())
-
-	c.capinfoCancelFn()
+	_, readErr = buf.ReadFrom(capinfoOut)
+	closeOut()
 }
 
 //======================================================================

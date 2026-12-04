@@ -100,6 +100,20 @@ func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool,
 func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, app gowid.IApp, cb IConvsCallbacks) {
 	c.convsCtx, c.convsCancelFn = context.WithCancel(c.mainCtx)
 
+	var monWg sync.WaitGroup
+	success := false
+	begun := false
+
+	defer func() {
+		monWg.Wait()
+		cb.AfterDataEnd(success)
+		if begun {
+			app.Run(gowid.RunFunction(func(app gowid.IApp) {
+				pcap.HandleEnd(pcap.ConvCode, app, cb)
+			}))
+		}
+	}()
+
 	procChan := make(chan int)
 	pid := 0
 
@@ -112,8 +126,10 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 	c.convsCmd = c.cmds.Convs(pcapf, convs, filter, abs, resolve)
 
 	termChan := make(chan error)
+	monWg.Add(1)
 
 	termshark.TrackedGo(func() {
+		defer monWg.Done()
 		var err error
 		cmd := c.convsCmd
 		cancelledChan := c.convsCtx.Done()
@@ -133,9 +149,7 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 			case err = <-termChan:
 				state = pcap.Terminated
 				if !c.SuppressErrors && err != nil {
-					if _, ok := err.(*exec.ExitError); ok {
-						pcap.HandleError(pcap.ConvCode, app, pcap.MakeUsefulError(c.convsCmd, err), cb)
-					}
+					pcap.HandleError(pcap.ConvCode, app, pcap.MakeUsefulError(c.convsCmd, err), cb)
 				}
 
 			case pid := <-procChan:
@@ -165,19 +179,14 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 		pcap.HandleError(pcap.ConvCode, app, err, cb)
 		return
 	}
+	var closeOutOnce sync.Once
+	closeOut := func() { closeOutOnce.Do(func() { convsOut.Close() }) }
+	defer closeOut()
 
-	defer func() {
-		cb.AfterDataEnd(true)
-	}()
-
+	begun = true
 	app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		pcap.HandleBegin(pcap.ConvCode, app, cb)
 	}))
-	defer func() {
-		app.Run(gowid.RunFunction(func(app gowid.IApp) {
-			pcap.HandleEnd(pcap.ConvCode, app, cb)
-		}))
-	}()
 
 	err = c.convsCmd.Start()
 	if err != nil {
@@ -188,19 +197,24 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 
 	log.Infof("Started command %v with pid %d", c.convsCmd, c.convsCmd.Pid())
 
-	termshark.TrackedGo(func() {
-		termChan <- c.convsCmd.Wait()
-	}, Goroutinewg)
+	var readErr error
+	var buf bytes.Buffer
+	defer c.convsCancelFn()
+	defer func() {
+		closeOut()
+		waitErr := c.convsCmd.Wait()
+		if readErr == nil && waitErr == nil && c.convsCtx.Err() == nil {
+			success = true
+			cb.OnData(buf.String())
+		}
+		termChan <- waitErr
+	}()
 
 	pid = c.convsCmd.Pid()
 	procChan <- pid
 
-	buf := new(bytes.Buffer)
-	buf.ReadFrom(convsOut)
-
-	cb.OnData(buf.String())
-
-	c.convsCancelFn()
+	_, readErr = buf.ReadFrom(convsOut)
+	closeOut()
 }
 
 //======================================================================

@@ -23,12 +23,16 @@ type ConfigWatcher struct {
 }
 
 func New() (*ConfigWatcher, error) {
+	return newForPath(termshark.ConfFile("termshark.toml"))
+}
+
+func newForPath(cfgPath string) (*ConfigWatcher, error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
 	}
 
-	if err := watcher.Add(termshark.ConfFile("termshark.toml")); err != nil && !os.IsNotExist(err) {
+	if err := watcher.Add(cfgPath); err != nil && !os.IsNotExist(err) {
 		watcher.Close()
 		return nil, err
 	}

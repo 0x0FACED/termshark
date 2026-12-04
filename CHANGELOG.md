@@ -8,6 +8,7 @@
 - Passed `Decode As` (`-d`) and Wireshark profile (`-C`) flags to the captured-bytes (`-x`) process so hex output matches PSML and PDML.
 - Parsed IPv6 `host:port` rows in Conversations and generated `ipv6.*` display filters for IPv6 TCP/UDP endpoints.
 - Propagated `tshark -G fields` errors and guarded short/colliding field rows; fixed `set disable-shark-fin`, `set copy-command-timeout`, `ClearMarksHandler` receivers, and `confwatcher.New()` error handling.
+- Fixed infinite XML decode loop in `pkg/streams`, `StdoutPipe`/`Wait()` races and completion status in `pkg/capinfo` and `pkg/convs`, missing-`tshark` panic in `pkg/shark`, and corrupt-cache panics in `pkg/pcap/pdml.go`.
 
 ## [2.5.0] - 2026-12-04
 
