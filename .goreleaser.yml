@@ -1,12 +1,15 @@
-# This is an example goreleaser.yaml file with some sane defaults.
-# Make sure to check the documentation at http://goreleaser.com
-before:
-  hooks:
+version: 2
+
+project_name: termshark
+
 builds:
 - env:
   - CGO_ENABLED=0
-  - GO111MODULE=on
-  main: ./cmd/termshark/termshark.go
+  main: ./cmd/termshark
+  flags:
+    - -mod=readonly
+  ldflags:
+    - -s -w -X github.com/gcla/termshark/v2.Version=v{{ .Version }}
   goos:
     - freebsd
     - netbsd
@@ -18,6 +21,8 @@ builds:
     - arm
     - arm64
     - amd64
+  goarm:
+    - '6'
   ignore:
     - goos: darwin
       goarch: arm
@@ -38,23 +43,25 @@ builds:
     - goos: windows
       goarch: arm64
 archives:
-- replacements:
-    darwin: macOS
-    linux: linux
-    windows: windows
-    amd64: x64
+# Avoid special characters in asset names; the binary keeps the tag verbatim.
+- name_template: >-
+    {{ .ProjectName }}_{{ replace .Version "+" "_" }}_{{ if eq .Os "darwin" }}macOS{{ else }}{{ .Os }}{{ end }}_{{ if eq .Arch "amd64" }}x64{{ else }}{{ .Arch }}{{ end }}{{ with .Arm }}v{{ . }}{{ end }}
   wrap_in_directory: true
   format_overrides:
   - goos: windows
-    format: zip
+    formats:
+      - zip
   files:
-  - none*    
-signs:
-  - artifacts: checksum
+  - none*
+
 checksum:
   name_template: 'checksums.txt'
-snapshot:
-  name_template: "{{ .Env.TERMSHARK_GIT_DESCRIBE }}"
+  algorithm: sha256
+
+release:
+  # With no repository override, GoReleaser uses checkout's origin, not go.mod.
+  prerelease: auto
+
 changelog:
   sort: asc
   filters:

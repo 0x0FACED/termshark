@@ -4,10 +4,10 @@
 package shark
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 //======================================================================
@@ -15,12 +15,10 @@ import (
 func TestCF1(t *testing.T) {
 
 	fields := &ColumnsFromTshark{}
-	err := fields.InitNoCache()
-	assert.NoError(t, err)
+	require.NoError(t, fields.InitNoCache())
 
 	cfmap := make(map[string]PsmlColumnSpec)
 	for _, f := range fields.fields {
-		fmt.Printf("GCLA: adding %v\n", f)
 		cfmap[f.Field.Token] = f
 	}
 
@@ -31,4 +29,23 @@ func TestCF1(t *testing.T) {
 	m2, ok := cfmap["%rs"]
 	assert.Equal(t, true, ok)
 	assert.Equal(t, "Src addr (resolved)", m2.Name)
+}
+
+func TestParseTsharkColumnFormats(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+	}{
+		{"legacy", "%At\tAbsolute time\n%B    Cumulative Bytes\n%rs\tSrc addr (resolved)"},
+		{"registered fields", "%At\tAbsolute time     \t_ws.col.abs_time\r\n%B\tCumulative Bytes  \t\r\n%rs\tSrc addr (resolved)\t_ws.col.res_src"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, []PsmlColumnSpec{
+				{Field: PsmlField{Token: "%At"}, Name: "Absolute time"},
+				{Field: PsmlField{Token: "%B"}, Name: "Cumulative Bytes"},
+				{Field: PsmlField{Token: "%rs"}, Name: "Src addr (resolved)"},
+			}, parseTsharkColumnFormats([]byte(tt.out)))
+		})
+	}
 }

@@ -51,6 +51,9 @@ Inspect a local pcap:
 termshark -r test.pcap
 ```
 
+Run `termshark` in a terminal to choose a capture interface. Use the arrow keys
+to move, Enter to start capture, or Esc to cancel.
+
 Capture ping packets on interface ```eth0```:
 
 ```bash
@@ -61,7 +64,7 @@ Run ```termshark -h``` for options.
 
 ## Downloads
 
-Pre-compiled executables are available via [Github releases](https://github.com/gcla/termshark/releases). Or download the latest build from the master branch - [![Build Status](https://travis-ci.com/gcla/termshark.svg?branch=master)](https://travis-ci.com/gcla/termshark).
+Download tagged builds from the [fork's GitHub Releases](https://github.com/0x0FACED/termshark/releases). See [CI on `master`](https://github.com/0x0FACED/termshark/actions/workflows/go.yml) for build and test status.
 
 ## Documentation
 

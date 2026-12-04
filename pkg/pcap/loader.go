@@ -187,7 +187,7 @@ type PsmlLoader struct {
 
 	PcapPsml interface{} // Pcap file source for the psml reader - fifo if iface+!stopped; tmpfile if iface+stopped; pcap otherwise
 
-	psmlStoppedDeliberately_ bool // true if loader is in a transient state due to a user operation e.g. stop, reload, etc
+	psmlStoppedDeliberately uint32 // accessed atomically by the main loop and process monitors
 
 	psmlCtx      context.Context // cancels the psml loading process
 	psmlCancelFn context.CancelFunc
@@ -208,6 +208,7 @@ type PsmlLoader struct {
 	packetAverageLength []averageTracker // length of num columns
 	packetMaxLength     []maxTracker     // length of num columns
 	packetPsmlData      [][]string
+	packetFrameNumbers  []int // indexed by PSML row, independent of visible columns
 	packetPsmlColors    []PacketColors
 	packetPsmlHeaders   []string
 	PacketNumberMap     map[int]int // map from actual packet row <packet>12</packet> to pos in unsorted table
@@ -227,14 +228,9 @@ type PdmlLoader struct {
 	PcapPdml string // Pcap file source for the pdml reader - tmpfile if iface; pcap otherwise
 	PcapPcap string // Pcap file source for the pcap reader - tmpfile if iface; pcap otherwise
 
-	pdmlStoppedDeliberately_ bool // true if loader is in a transient state due to a user operation e.g. stop, reload, etc
-
-	stage2Ctx      context.Context // cancels the pcap/pdml loading process
 	stage2CancelFn context.CancelFunc
 
 	stage2Wg sync.WaitGroup
-
-	startChan chan struct{}
 
 	Stage2FinishedChan chan struct{} // closed when entire pdml+pcap load process is done
 
@@ -396,7 +392,7 @@ func (p *ParentLoader) PacketSources() []IPacketSource {
 }
 
 func (p *ParentLoader) PsmlStoppedDeliberately() bool {
-	return p.psmlStoppedDeliberately_
+	return atomic.LoadUint32(&p.psmlStoppedDeliberately) != 0
 }
 
 func (p *ParentLoader) TailStoppedDeliberately() bool {
@@ -422,8 +418,7 @@ func (p *ParentLoader) MainRun(fn gowid.RunFunction) {
 // CloseMain shuts down the whole loader, including progress monitoring goroutines. Use this only
 // when about to load a new pcap (use a new loader)
 func (c *ParentLoader) CloseMain() {
-	c.psmlStoppedDeliberately_ = true
-	c.pdmlStoppedDeliberately_ = true
+	atomic.StoreUint32(&c.psmlStoppedDeliberately, 1)
 	if c.mainCancelFn != nil {
 		c.mainCancelFn()
 		c.mainCancelFn = nil
@@ -433,7 +428,7 @@ func (c *ParentLoader) CloseMain() {
 func (c *ParentLoader) StopLoadPsmlAndIface(cb interface{}) {
 	log.Infof("Requested stop psml + iface")
 
-	c.psmlStoppedDeliberately_ = true
+	atomic.StoreUint32(&c.psmlStoppedDeliberately, 1)
 	c.loadWasCancelled = true
 
 	c.stopTail()
@@ -738,33 +733,27 @@ type iPdmlLoaderEnv interface {
 	LengthOfPdmlCacheEntry(row int) (int, error)
 	LengthOfPcapCacheEntry(row int) (int, error)
 	CacheAt(row int) (CacheEntry, bool)
-	DoWithPsmlData(func([][]string))
+	filteredFrameRange(row, packetsPerLoad int) (first, end, limit int)
 }
 
 func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb interface{}, app gowid.IApp) {
 
-	// Used to cancel the tickers below which update list widgets with the latest data and
-	// update the progress meter. Note that if ctx is cancelled, then this context is cancelled
-	// too. When the 2/3 data loading processes are done, a goroutine will then run uiCtxCancel()
-	// to stop the UI updates.
-
-	c.stage2Ctx, c.stage2CancelFn = context.WithCancel(ps.Context())
+	stage2Ctx, cancel := context.WithCancel(ps.Context())
+	c.stage2CancelFn = cancel
 
 	c.state = Loading
 	c.rowCurrentlyLoading = row
 	c.visible = visible
 
-	// Set to true by a goroutine started within here if ctxCancel() is called i.e. the outer context
-	var pdmlCancelled int32
-	var pcapCancelled int32
-	c.startChan = make(chan struct{})
+	start := make(chan struct{})
+	pdmlCtx, pdmlCancelFn := context.WithCancel(stage2Ctx)
+	pcapCtx, pcapCancelFn := context.WithCancel(stage2Ctx)
 
 	c.Stage2FinishedChan = make(chan struct{}) // gcla later todo - suspect
 
 	// Returns true if it's an error we should bring to user's attention
 	unexpectedPdmlError := func(err error) bool {
-		cancelled := atomic.LoadInt32(&pdmlCancelled)
-		if cancelled == 0 {
+		if pdmlCtx.Err() == nil {
 			if err != io.EOF {
 				if err, ok := err.(*xml.SyntaxError); !ok || err.Msg != "unexpected EOF" {
 					return true
@@ -775,8 +764,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 	}
 
 	unexpectedPcapError := func(err error) bool {
-		cancelled := atomic.LoadInt32(&pcapCancelled)
-		if cancelled == 0 {
+		if pcapCtx.Err() == nil {
 			if err != io.EOF {
 				if err, ok := err.(*xml.SyntaxError); !ok || err.Msg != "unexpected EOF" {
 					return true
@@ -786,40 +774,19 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 		return false
 	}
 
-	setPcapCancelled := func() {
-		atomic.CompareAndSwapInt32(&pcapCancelled, 0, 1)
-	}
-
-	setPdmlCancelled := func() {
-		atomic.CompareAndSwapInt32(&pdmlCancelled, 0, 1)
-	}
-
 	//======================================================================
 
-	var displayFilterStr string
-
-	sidx := -1
-	eidx := -1
-
-	// Determine this in main goroutine
 	termshark.TrackedGo(func() {
 
 		ps.MainRun(gowid.RunFunction(func(app gowid.IApp) {
 			HandleBegin(PdmlCode, app, cb)
 		}))
 
-		// This should correctly wait for all resources, no matter where in the process of creating them
-		// an interruption or error occurs
 		defer func(p *PdmlLoader) {
-			// Wait for all other goroutines to complete
+			// Wait for the readers and the monitor before accepting another load.
 			p.stage2Wg.Wait()
-
-			// The process Wait() goroutine will always expect a stage2 cancel at some point. It can
-			// come early, if the user interrupts the load. If not, then we send it now, to let
-			// that goroutine terminate.
-			p.stage2CancelFn()
-
 			ps.MainRun(gowid.RunFunction(func(app gowid.IApp) {
+				cancel()
 				close(p.Stage2FinishedChan)
 				HandleEnd(PdmlCode, app, cb)
 
@@ -836,211 +803,107 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 		var pdmlCmd IPcapCommand
 		var pcapCmd IPcapCommand
 
-		//
-		// Goroutine to set mapping between table rows and frame numbers
-		//
+		// Prepare both commands before releasing either reader.
 		termshark.TrackedGo(func() {
 			select {
 			case <-ps.StartStage2ChanFn():
-				break
-			case <-c.stage2Ctx.Done():
+			case <-stage2Ctx.Done():
 				return
 			}
-
-			// Do this - but if we're cancelled first (stage2Ctx.Done), then they
-			// don't need to be signalled because the other selects waiting on these
-			// channels will be cancelled too.
-			// This has to wait until the PsmlCmd and PcapCmd are set - because next stages depend
-			// on those
-			defer func() {
-				// Signal the pdml and pcap reader to start.
-				select {
-				case <-c.startChan: // it will be closed if the psml has loaded already, and this e.g. a cached load
-				default:
-					close(c.startChan)
-				}
-			}()
+			if stage2Ctx.Err() != nil {
+				return
+			}
 
 			// If there's no filter, psml, pdml and pcap run concurrently for speed. Therefore the pdml and pcap
 			// don't know how large the psml will be. So we set numToRead to 1000. This might be too high, but
 			// we only use this to determine when we can kill the reading processes early. The result will be
 			// correct if we don't kill the processes, it just might load for longer.
-			c.KillAfterReadingThisMany = c.opt.PacketsPerLoad
-			var err error
-			if ps.DisplayFilter() == "" {
-				sidx = row + 1
+			limit := c.opt.PacketsPerLoad
+			filter := ps.DisplayFilter()
+			var firstFrame, endFrame int
+			if filter == "" {
+				firstFrame = row + 1
 				// +1 for frame.number being 1-based; +1 to read past the end so that
 				// the XML decoder doesn't stall and I can kill after abcdex
-				eidx = row + c.opt.PacketsPerLoad + 1 + 1
+				endFrame = row + limit + 2
 			} else {
-				ps.DoWithPsmlData(func(psmlData [][]string) {
-					if len(psmlData) > row {
-						sidx, err = strconv.Atoi(psmlData[row][0])
-						if err != nil {
-							log.Fatal(err)
-						}
-						if len(psmlData) > row+c.opt.PacketsPerLoad+1 {
-							// If we have enough packets to request one more than the amount to
-							// cache, then requesting one more will mean the XML decoder won't
-							// block at packet 999 waiting for </pdml> - so this is a hack to
-							// let me promptly kill tshark when I've read enough.
-							eidx, err = strconv.Atoi(psmlData[row+c.opt.PacketsPerLoad+1][0])
-							if err != nil {
-								log.Fatal(err)
-							}
-						} else {
-							eidx, err = strconv.Atoi(psmlData[len(psmlData)-1][0])
-							if err != nil {
-								log.Fatal(err)
-							}
-							eidx += 1 // beyond end of last frame
-							c.KillAfterReadingThisMany = len(psmlData) - row
-						}
-					}
-				})
+				firstFrame, endFrame, limit = ps.filteredFrameRange(row, limit)
 			}
+			c.KillAfterReadingThisMany = limit
 
-			if ps.DisplayFilter() != "" {
-				displayFilterStr = fmt.Sprintf("(%s) and (frame.number >= %d) and (frame.number < %d)", ps.DisplayFilter(), sidx, eidx)
+			var displayFilterStr string
+			if filter != "" {
+				displayFilterStr = fmt.Sprintf("(%s) and (frame.number >= %d) and (frame.number < %d)", filter, firstFrame, endFrame)
 			} else {
-				displayFilterStr = fmt.Sprintf("(frame.number >= %d) and (frame.number < %d)", sidx, eidx)
+				displayFilterStr = fmt.Sprintf("(frame.number >= %d) and (frame.number < %d)", firstFrame, endFrame)
 			}
 
 			// These need to be set after displayFilterStr is set but before stage 2 is started
 			pdmlCmd = ps.Commands().Pdml(c.PcapPdml, displayFilterStr)
 			pcapCmd = ps.Commands().Pcap(c.PcapPcap, displayFilterStr)
+			close(start)
 
 		}, &c.stage2Wg, Goroutinewg)
 
-		//======================================================================
-
 		pdmlPidChan := make(chan int)
 		pcapPidChan := make(chan int)
+		pdmlExited := make(chan struct{})
+		pcapExited := make(chan struct{})
 
-		pdmlTermChan := make(chan error)
-		pcapTermChan := make(chan error)
-
-		pdmlCtx, pdmlCancelFn := context.WithCancel(c.stage2Ctx)
-		pcapCtx, pcapCancelFn := context.WithCancel(c.stage2Ctx)
-
-		//
-		// Goroutine to track pdml and pcap process lifetimes
-		//
+		// Do not exit on cancellation alone. A reader may already be in Start
+		// and still needs us to receive its PID and stop the process.
 		termshark.TrackedGo(func() {
-			select {
-			case <-c.startChan:
-			case <-c.stage2Ctx.Done():
-				return
-			}
+			pdmlPidChan, pcapPidChan := pdmlPidChan, pcapPidChan
+			pdmlExited, pcapExited := pdmlExited, pcapExited
+			pdmlCancelled, pcapCancelled := pdmlCtx.Done(), pcapCtx.Done()
+			pdmlStarted, pcapStarted := false, false
 
-			var err error
-			stage2CtxChan := c.stage2Ctx.Done()
-			pdmlPidChan := pdmlPidChan
-			pcapPidChan := pcapPidChan
-
-			pdmlCancelledChan := pdmlCtx.Done()
-			pcapCancelledChan := pcapCtx.Done()
-
-			pdmlState := NotStarted
-			pcapState := NotStarted
-
-			killPcap := func() {
-				err := termshark.KillIfPossible(pcapCmd)
-				if err != nil {
-					log.Infof("Did not kill pcap process: %v", err)
+			kill := func(cmd IPcapCommand) {
+				if err := termshark.KillIfPossible(cmd); err != nil {
+					log.Infof("Did not kill %v: %v", cmd, err)
 				}
 			}
-
-			killPdml := func() {
-				err = termshark.KillIfPossible(pdmlCmd)
-				if err != nil {
-					log.Infof("Did not kill pdml process: %v", err)
-				}
-			}
-
-		loop:
-			for {
+			for pdmlExited != nil || pcapExited != nil {
 				select {
-
-				case err = <-pdmlTermChan:
-					pdmlState = Terminated
-
-				case err = <-pcapTermChan:
-					pcapState = Terminated
-
-				case pid := <-pdmlPidChan:
-					// this channel can be closed on a stage2 cancel, before the
-					// pdml process has been started, meaning we get nil for the
-					// pid. If that's the case, don't save the cmd, so we know not
-					// to try to kill anything later.
-					pdmlPidChan = nil // don't select on this channel again
-					if pid != 0 {
-						pdmlState = Started
-						// gcla later todo - use lock?
+				case pid, started := <-pdmlPidChan:
+					pdmlPidChan = nil
+					if !started {
+						pdmlExited = nil
+					} else {
+						pdmlStarted = true
 						c.PdmlPid = pid
-						if stage2CtxChan == nil || pdmlCancelledChan == nil {
-							// means that stage2 has been cancelled (so stop the load), and
-							// pdmlCmd != nil => for sure a process was started. So kill it.
-							// It won't have been cleaned up anywhere else because Wait() is
-							// only called below, in this goroutine.
-							killPdml()
+						if pdmlCancelled == nil {
+							kill(pdmlCmd)
 						}
 					}
-
-				case pid := <-pcapPidChan:
-					pcapPidChan = nil // don't select on this channel again
-					if pid != 0 {
-						pcapState = Started
+				case pid, started := <-pcapPidChan:
+					pcapPidChan = nil
+					if !started {
+						pcapExited = nil
+					} else {
+						pcapStarted = true
 						c.PcapPid = pid
-						if stage2CtxChan == nil || pcapCancelledChan == nil {
-							killPcap()
+						if pcapCancelled == nil {
+							kill(pcapCmd)
 						}
 					}
-
-				case <-pdmlCancelledChan:
-					pdmlCancelledChan = nil // don't select on this channel again
-					setPdmlCancelled()
-					if pdmlState == Started {
-						killPdml()
+				case <-pdmlCancelled:
+					pdmlCancelled = nil
+					if pdmlStarted && pdmlExited != nil {
+						kill(pdmlCmd)
 					}
-
-				case <-pcapCancelledChan:
-					pcapCancelledChan = nil // don't select on this channel again
-					setPcapCancelled()
-					if pcapState == Started {
-						// means that for sure, a process was started
-						killPcap()
+				case <-pcapCancelled:
+					pcapCancelled = nil
+					if pcapStarted && pcapExited != nil {
+						kill(pcapCmd)
 					}
-
-				case <-stage2CtxChan:
-					// This will automatically signal pdmlCtx.Done and pcapCtx.Done()
-
-					// Once the pcap/pdml load is initiated, we guarantee we get a stage2 cancel
-					// once all the stage2 goroutines are finished. So we don't quit the select loop
-					// until this channel (as well as the others) has received a signal
-					stage2CtxChan = nil
-				}
-
-				// if pdmlpidchan is nil, it means the the channel has been closed or we've received a message
-				// a message means the proc has started
-				// closed means it won't be started
-				// if closed, then pdmlCmd == nil
-				// 04/11/21: I can't take a shortcut here and condition on Terminated || (cancelledChan == nil && NotStarted)
-				// See the pcap or pdml goroutines below. I block at the beginning, checking on the stage2 cancellation.
-				// If I get past that point, and there are no errors in the process invocation, I am guaranteed to start both
-				// the pdml and pcap processes. If there are errors, I am guaranteed to close the pcapPidChan with a defer.
-				// If I take a shortcut and end this goroutine via a stage2 cancellation before waiting for the pcap pid,
-				// then I'll block in that goroutine, trying to send to the pcapPidChan, but with nothing here to receive
-				// the value. In the pcap process goroutine, if I get past the stage2 cancellation check, then I need to
-				// have something to receive the pid - this goroutine. It needs to stay alive until it gets the pid, or a
-				// zero.
-				if (pdmlState == Terminated || (pdmlPidChan == nil && c.PdmlPid == 0)) &&
-					(pcapState == Terminated || (pcapPidChan == nil && c.PcapPid == 0)) {
-					// nothing to select on so break
-					break loop
+				case <-pdmlExited:
+					pdmlExited = nil
+				case <-pcapExited:
+					pcapExited = nil
 				}
 			}
-		}, Goroutinewg)
+		}, &c.stage2Wg, Goroutinewg)
 
 		//======================================================================
 
@@ -1048,33 +911,23 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 		// Goroutine to run pdml process
 		//
 		termshark.TrackedGo(func() {
-			// Wait for stage 2 to be kicked off (potentially by psml load, then mapping table row to frame num); or
-			// quit if that happens first
+			defer close(pdmlPidChan)
 			select {
-			case <-c.startChan:
-			case <-c.stage2Ctx.Done():
-				close(pdmlPidChan)
+			case <-start:
+			case <-stage2Ctx.Done():
 				return
 			}
-
-			// We didn't get a stage2 cancel yet. We could now, but for now we've been told to continue
-			// now we'll guarantee either:
-			// - we'll send the pdml pid on pdmlPidChan if it starts
-			// - we'll close the channel if it doesn't start
-
-			pid := 0
-
-			defer func() {
-				// Guarantee that at the end of this goroutine, if we didn't start a process (pid == 0)
-				// we will close the channel to signal the Wait() goroutine above.
-				if pid == 0 {
-					close(pdmlPidChan)
-				}
-			}()
+			if stage2Ctx.Err() != nil {
+				return
+			}
 
 			pdmlOut, err := pdmlCmd.StdoutReader()
 			if err != nil {
 				HandleError(PdmlCode, app, err, cb)
+				return
+			}
+			defer pdmlOut.Close()
+			if stage2Ctx.Err() != nil {
 				return
 			}
 
@@ -1085,9 +938,8 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 				return
 			}
 
-			log.Infof("Started PDML command %v with pid %d", pdmlCmd, pdmlCmd.Pid())
-
-			pid = pdmlCmd.Pid()
+			pid := pdmlCmd.Pid()
+			log.Infof("Started PDML command %v with pid %d", pdmlCmd, pid)
 			pdmlPidChan <- pid
 
 			d := xml.NewDecoder(pdmlOut)
@@ -1137,7 +989,6 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 							// Shortcut - we never take more than abcdex - so just kill here
 							issuedKill = true
 							readAllRequiredPdml = true
-							c.pdmlStoppedDeliberately_ = true
 							pdmlCancelFn()
 						}
 					}
@@ -1147,10 +998,8 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			}
 
 			// The Wait has to come after the last read, which is above
-			pdmlTermChan <- pdmlCmd.Wait()
-
-			// Want to preserve invariant - for simplicity - that we only add full loads
-			// to the cache
+			pdmlCmd.Wait()
+			close(pdmlExited)
 
 			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
 				// never evict row 0
@@ -1167,10 +1016,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 				//
 				// If the PDML routine was stopped programmatically, that implies the load was not complete
 				// so we don't mark the cache as complete then either.
-				markComplete := false
-				if !ps.ReadingFromFifo() && readAllRequiredPdml {
-					markComplete = true
-				}
+				markComplete := stage2Ctx.Err() == nil && !ps.ReadingFromFifo() && readAllRequiredPdml
 				ps.updateCacheEntryWithPdml(row, packets, markComplete)
 				if row > c.highestCachedRow {
 					c.highestCachedRow = row
@@ -1184,26 +1030,23 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 		// Goroutine to run pcap process
 		//
 		termshark.TrackedGo(func() {
-			// Wait for stage 2 to be kicked off (potentially by psml load, then mapping table row to frame num); or
-			// quit if that happens first
+			defer close(pcapPidChan)
 			select {
-			case <-c.startChan:
-			case <-c.stage2Ctx.Done():
-				close(pcapPidChan)
+			case <-start:
+			case <-stage2Ctx.Done():
 				return
 			}
-
-			pid := 0
-
-			defer func() {
-				if pid == 0 {
-					close(pcapPidChan)
-				}
-			}()
+			if stage2Ctx.Err() != nil {
+				return
+			}
 
 			pcapOut, err := pcapCmd.StdoutReader()
 			if err != nil {
 				HandleError(PdmlCode, app, err, cb)
+				return
+			}
+			defer pcapOut.Close()
+			if stage2Ctx.Err() != nil {
 				return
 			}
 
@@ -1215,9 +1058,8 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 				return
 			}
 
-			log.Infof("Started pcap command %v with pid %d", pcapCmd, pcapCmd.Pid())
-
-			pid = pcapCmd.Pid()
+			pid := pcapCmd.Pid()
+			log.Infof("Started pcap command %v with pid %d", pcapCmd, pid)
 			pcapPidChan <- pid
 
 			packets := make([][]byte, 0, c.opt.PacketsPerLoad)
@@ -1272,20 +1114,18 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			}
 
 			// The Wait has to come after the last read, which is above
-			pcapTermChan <- pcapCmd.Wait()
+			pcapCmd.Wait()
+			close(pcapExited)
 
-			// I just want to ensure I read it from ram, obviously this is racey
-			// never evict row 0
-			ps.PacketCacheFn().Get(0)
-			if c.highestCachedRow != -1 {
-				// try not to evict "end"
-				ps.PacketCacheFn().Get(c.highestCachedRow)
-			}
-			markComplete := false
-			if !ps.ReadingFromFifo() && readAllRequiredPcap {
-				markComplete = true
-			}
-			ps.updateCacheEntryWithPcap(row, packets, markComplete)
+			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
+				// Keep the first block and the most recently cached end in RAM.
+				ps.PacketCacheFn().Get(0)
+				if c.highestCachedRow != -1 {
+					ps.PacketCacheFn().Get(c.highestCachedRow)
+				}
+				markComplete := stage2Ctx.Err() == nil && !ps.ReadingFromFifo() && readAllRequiredPcap
+				ps.updateCacheEntryWithPcap(row, packets, markComplete)
+			}))
 
 		}, &c.stage2Wg, Goroutinewg)
 
@@ -1554,7 +1394,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				select {
 				case err = <-psmlTermChan:
 					state = Terminated
-					if !p.psmlStoppedDeliberately_ {
+					if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 {
 						if err != nil {
 							if _, ok := err.(*exec.ExitError); ok {
 								HandleError(PsmlCode, app, MakeUsefulError(psmlCmd, err), cb)
@@ -1678,7 +1518,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 						// Close the pipe so that the psml reader gets EOF and will also terminate;
 						// otherwise the PSML reader will block waiting for more data from the pipe
 						fifoPipeWriter.Close()
-						if !p.psmlStoppedDeliberately_ && !e.TailStoppedDeliberately() {
+						if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !e.TailStoppedDeliberately() {
 							if err != nil {
 								if _, ok := err.(*exec.ExitError); ok {
 									HandleError(PsmlCode, app, MakeUsefulError(tailCmd, err), cb)
@@ -1820,6 +1660,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					ppidx = pidx
 
 					p.packetPsmlData = append(p.packetPsmlData, curPsml[1:])
+					p.packetFrameNumbers = append(p.packetFrameNumbers, pidx)
 
 					if len(p.packetAverageLength) > len(curPsml)-1 {
 						p.packetAverageLength = p.packetAverageLength[0 : len(curPsml)-1]
@@ -1891,10 +1732,29 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 
 }
 
-func (c *PsmlLoader) DoWithPsmlData(fn func([][]string)) {
+// PacketAtRow returns the frame number and read-only summary for a row in PSML load order.
+func (c *PsmlLoader) PacketAtRow(row int) (number int, summary []string, ok bool) {
 	c.Lock()
 	defer c.Unlock()
-	fn(c.packetPsmlData)
+	if row < 0 || row >= len(c.packetFrameNumbers) {
+		return 0, nil, false
+	}
+	return c.packetFrameNumbers[row], c.packetPsmlData[row], true
+}
+
+func (c *PsmlLoader) filteredFrameRange(row, packetsPerLoad int) (first, end, limit int) {
+	c.Lock()
+	defer c.Unlock()
+	frames := c.packetFrameNumbers
+	if row < 0 || row >= len(frames) {
+		return -1, -1, packetsPerLoad
+	}
+	// Read one extra packet so the XML decoder does not block waiting for the
+	// closing tag of the last packet we intend to cache.
+	if next := row + packetsPerLoad + 1; next < len(frames) {
+		return frames[row], frames[next], packetsPerLoad
+	}
+	return frames[row], frames[len(frames)-1] + 1, len(frames) - row
 }
 
 func (c *PsmlLoader) ReadingFromFifo() bool {
@@ -1931,7 +1791,7 @@ func (p *PsmlLoader) PacketsPerLoad() int {
 }
 
 func (p *PsmlLoader) stopLoadPsml() {
-	p.psmlStoppedDeliberately_ = true
+	atomic.StoreUint32(&p.psmlStoppedDeliberately, 1)
 	if p.psmlCancelFn != nil {
 		p.psmlCancelFn()
 	}
@@ -2039,7 +1899,6 @@ func (c *PdmlLoader) LoadingRow() int {
 }
 
 func (p *PdmlLoader) stopLoadPdml() {
-	p.pdmlStoppedDeliberately_ = true
 	if p.stage2CancelFn != nil {
 		p.stage2CancelFn()
 	}

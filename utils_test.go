@@ -99,40 +99,22 @@ func TestInterfaces1(t *testing.T) {
 `[1:]
 	interfaces, err := interfacesFrom(bytes.NewReader([]byte(out1)))
 	assert.NoError(t, err)
-	assert.Equal(t, 6, len(interfaces))
-	v := interfaces[2]
-	assert.Equal(t, `\Device\NPF_{78032B7E-4968-42D3-9F37-287EA86C0AAA}`, v[1])
-	assert.Equal(t, `Local Area Connection* 10`, v[0])
+	assert.Contains(t, interfaces, CaptureInterface{
+		Index:       2,
+		Name:        `\Device\NPF_{78032B7E-4968-42D3-9F37-287EA86C0AAA}`,
+		Description: "Local Area Connection* 10",
+	})
 }
 
 func TestInterfaces2(t *testing.T) {
-	out1 := `
-1. eth0
-2. ham0
-3. docker0
-4. vethd45103d
-5. lo (Loopback)
-6. mpqemubr0-dummy
-7. nflog
-8. nfqueue
-9. bluetooth0
-10. virbr0-nic
-11. vboxnet0
-12. ciscodump (Cisco remote capture)
-13. dpauxmon (DisplayPort AUX channel monitor capture)
-14. randpkt (Random packet generator)
-15. sdjournal (systemd Journal Export)
-16. sshdump (SSH remote capture)
-17. udpdump (UDP Listener remote capture)
-`[1:]
-	interfaces, err := interfacesFrom(bytes.NewReader([]byte(out1)))
+	input := "\n2. eth0\n10. randpkt (Random packet generator)\n7. other (Friendly name (alias))\n"
+	interfaces, err := interfacesFrom(bytes.NewReader([]byte(input)))
 	assert.NoError(t, err)
-	assert.Equal(t, 17, len(interfaces))
-	v := interfaces[3]
-	assert.Equal(t, `docker0`, v[0])
-	v = interfaces[12]
-	assert.Equal(t, `Cisco remote capture`, v[0])
-	assert.Equal(t, `ciscodump`, v[1])
+	assert.Equal(t, []CaptureInterface{
+		{Index: 2, Name: "eth0"},
+		{Index: 10, Name: "randpkt", Description: "Random packet generator"},
+		{Index: 7, Name: "other", Description: "Friendly name (alias)"},
+	}, interfaces)
 }
 
 func TestConv1(t *testing.T) {

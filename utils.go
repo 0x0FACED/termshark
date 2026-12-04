@@ -1029,54 +1029,50 @@ func ConvertArgToTShark(arg string) (string, string, bool) {
 
 //======================================================================
 
-var UnexpectedOutput = fmt.Errorf("Unexpected output")
+// CaptureInterface describes a source reported by tshark -D.
+type CaptureInterface struct {
+	Index       int
+	Name        string
+	Description string
+}
 
-// Use tshark's output, because the indices can then be used to select
-// an interface to sniff on, and net.Interfaces returns the interfaces in
-// a different order.
-func Interfaces() (map[int][]string, error) {
+// Interfaces lists sources in TShark's order, including extcap sources.
+// Name is the capture identifier, not the optional display description.
+func Interfaces() ([]CaptureInterface, error) {
 	cmd := exec.Command(TSharkBin(), "-D")
 	out, err := cmd.Output()
 	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			if details := strings.TrimSpace(string(exit.Stderr)); details != "" {
+				return nil, fmt.Errorf("%w: %s", err, details)
+			}
+		}
 		return nil, err
 	}
 	return interfacesFrom(bytes.NewReader(out))
 }
 
-func interfacesFrom(reader io.Reader) (map[int][]string, error) {
-	re := regexp.MustCompile(`^(?P<index>[0-9]+)\.\s+(?P<name1>[^\s]+)(\s*\((?P<name2>[^)]+)\))?`)
+var captureInterfaceRE = regexp.MustCompile(`^([0-9]+)\.\s+(\S+?)(?:\s+\((.*)\))?$`)
 
-	res := make(map[int][]string)
+func interfacesFrom(reader io.Reader) ([]CaptureInterface, error) {
+	var res []CaptureInterface
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		match := re.FindStringSubmatch(line)
-		if len(match) < 2 {
-			return nil, gowid.WithKVs(UnexpectedOutput, map[string]interface{}{"Output": line})
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
 		}
-		result := make(map[string]string)
-		for i, name := range re.SubexpNames() {
-			if i != 0 && match[i] != "" {
-				result[name] = match[i]
-			}
+		match := captureInterfaceRE.FindStringSubmatch(line)
+		if match == nil {
+			return nil, fmt.Errorf("unexpected interface listing: %q", line)
 		}
-
-		i, err := strconv.ParseInt(result["index"], 10, 32)
+		index, err := strconv.Atoi(match[1])
 		if err != nil {
-			return nil, gowid.WithKVs(UnexpectedOutput, map[string]interface{}{"Output": line})
+			return nil, fmt.Errorf("invalid interface index %q: %w", match[1], err)
 		}
-
-		val := make([]string, 0)
-		val = append(val, result["name1"])
-
-		if name2, ok := result["name2"]; ok {
-			val = append([]string{name2}, val...)
-		}
-		res[int(i)] = val
+		res = append(res, CaptureInterface{Index: index, Name: match[2], Description: match[3]})
 	}
-
-	return res, nil
+	return res, scanner.Err()
 }
 
 //======================================================================
@@ -1087,7 +1083,6 @@ var foldersRE = regexp.MustCompile(`:\s*`)
 // Temp:                   /foo
 // Personal configuration: /home/gcla/.config/wireshark
 // Global configuration:   /usr/share/wireshark
-//
 func TsharkSetting(field string) (string, error) {
 	res, err := TsharkSettings(field)
 	if err != nil {

@@ -332,6 +332,7 @@ func cmain() int {
 	}
 
 	var psrcs []pcap.IPacketSource
+	chooseInterface := false
 
 	defer func() {
 		for _, psrc := range psrcs {
@@ -349,7 +350,6 @@ func cmain() int {
 	// argument is a pcap file e.g. termshark foo.pcap
 	if pcapf == "" && len(opts.Ifaces) == 0 {
 		pcapf = string(opts.Args.FilterOrPcap)
-		// `termshark` => `termshark -i 1` (livecapture on default interface if no args)
 		if pcapf == "" {
 			if termshark.IsTerminal(os.Stdin.Fd()) {
 				pfile, err := system.PickFile()
@@ -359,11 +359,7 @@ func cmain() int {
 					// makes a copy, so we ought to clean that up when termshark terminates.
 					psrcs = append(psrcs, pcap.TemporaryFileSource{pcap.FileSource{Filename: pfile}})
 				case system.NoPicker:
-					// We're not on termux/android. Treat like this:
-					// $ termshark
-					// # use network interface 1 - maps to
-					// # termshark -i 1
-					psrcs = append(psrcs, pcap.InterfaceSource{Iface: "1"})
+					chooseInterface = true
 				default:
 					// We're on termux/android, but got an unexpected error.
 					//if err != termshark.NoPicker {
@@ -470,7 +466,7 @@ func cmain() int {
 		return 1
 	}
 
-	// Invariant: len(psrcs) > 0
+	// A capture interface will be selected below if chooseInterface is true.
 	// Invariant: len(fileSrcs) == 1 => len(psrcs) == 1
 
 	// go-flags returns [""] when no extra args are provided, so I can't just
@@ -634,11 +630,8 @@ func cmain() int {
 		}
 	}
 
-	// If any of opts.Ifaces is provided as a number, it's meant as the index of the interfaces as
-	// per the order returned by the OS. useIface will always be the name of the interface.
-
-	var systemInterfaces map[int][]string
-	// See if the interface argument is an integer
+	// Resolve interface numbers (and names on Windows) against TShark's list.
+	var systemInterfaces []termshark.CaptureInterface
 	for pi, psrc := range psrcs {
 		checkInterfaceName := false
 		ifaceIdx := -1
@@ -667,34 +660,81 @@ func cmain() int {
 				}
 			}
 
-			gotit := false
 			var canonicalName string
-		iLoop:
-			for n, i := range systemInterfaces { // (7, ["NDIS_...", "Local Area..."])
-				if n == ifaceIdx {
-					gotit = true
-					canonicalName = i[0]
+			for _, iface := range systemInterfaces {
+				if (ifaceIdx != -1 && iface.Index == ifaceIdx) ||
+					(ifaceIdx == -1 && (iface.Name == psrc.Name() || iface.Description == psrc.Name())) {
+					canonicalName = iface.Name
 					break
-				} else {
-					for _, iname := range i {
-						if iname == psrc.Name() {
-							gotit = true
-							canonicalName = i[0]
-							break iLoop
-						}
-					}
 				}
 			}
-			if gotit {
-				// Guaranteed that psrc.IsInterface() is true
-				// Use the canonical name e.g. "NDIS_...". Then the temporary filename will
-				// have a more meaningful name.
+			if canonicalName != "" {
 				psrcs[pi] = pcap.InterfaceSource{Iface: canonicalName}
 			} else {
 				fmt.Fprintf(os.Stderr, "Could not find network interface %s\n", psrc.Name())
 				return 1
 			}
 		}
+	}
+
+	// Need to figure out possible changes to COLORTERM before creating the
+	// tcell screen. Note that even though apprunner.Start() below will create
+	// a new screen, it will use a terminfo that it constructed the first time
+	// we call NewApp(), because tcell stores these in a global map. So if the
+	// first terminfo is created in an environment with COLORTERM=truecolor,
+	// the terminfo Go struct is extended with codes that emit truecolor-compatible
+	// ansi codes for colors. Then if I later create a new screen without COLORTERM,
+	// tcell will still use the extended terminfo struct and emit truecolor-codes
+	// anyway.
+	//
+	// If you are using base16-shell, the lowest colors 0-21 in the 256 color space
+	// will be remapped to whatever colors the terminal base16 theme sets up. If you
+	// are using a termshark theme that expresses colors in RGB style (#7799AA), and
+	// termshark is running in a 256-color terminal, then termshark will find the closest
+	// match for the RGB color in the 256 color-space. But termshark assumes that colors
+	// 0-21 are set up normally, and not remapped. If the closest match is one of those
+	// colors, then the theme won't look as expected. A workaround is to tell
+	// gowid not to use colors 0-21 when finding the closest match.
+	if profiles.ConfKeyExists("main.ignore-base16-colors") {
+		gowid.IgnoreBase16 = profiles.ConfBool("main.ignore-base16-colors", false)
+	} else {
+		// Try to auto-detect whether or not base16-shell is installed and in-use
+		gowid.IgnoreBase16 = (os.Getenv("BASE16_SHELL") != "")
+	}
+	if gowid.IgnoreBase16 {
+		log.Infof("Will not consider colors 0-21 from the terminal 256-color-space when interpolating theme colors")
+		// If main.respect-colorterm=true then termshark will leave COLORTERM set and use
+		// 24-bit color if possible. The problem with this, in the presence of base16, is that
+		// some terminal-emulators - e.g. gnome-terminal - still seems to map RGB ANSI codes
+		// colors that are set at values 0-21 in the 256-color space. I'm not sure if this is
+		// just an implementation snafu, or if something else is going on... In any case,
+		// termshark will fall back to 256-colors if base16 is detected because I can
+		// programmatically avoid choosing colors 0-21 for anything termshark needs.
+		if os.Getenv("COLORTERM") != "" && !profiles.ConfBool("main.respect-colorterm", false) {
+			log.Infof("Pessimistically disabling 24-bit color to avoid conflicts with base16")
+			os.Unsetenv("COLORTERM")
+		}
+	}
+
+	if chooseInterface {
+		interfaces, err := termshark.Interfaces()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Could not enumerate network interfaces: %v\n", err)
+			return 1
+		}
+		if len(interfaces) == 0 {
+			fmt.Fprintln(os.Stderr, "TShark reported no capture interfaces.")
+			return 1
+		}
+		iface, ok, err := pickCaptureInterface(usetty, interfaces, sigChan)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Could not choose a capture interface: %v\n", err)
+			return 1
+		}
+		if !ok {
+			return 0
+		}
+		psrcs = append(psrcs, pcap.InterfaceSource{Iface: iface.Name})
 	}
 
 	watcher, err := confwatcher.New()
@@ -803,45 +843,6 @@ func cmain() int {
 	} else {
 		// Start UI right away, reading from a file
 		close(ui.StartUIChan)
-	}
-
-	// Need to figure out possible changes to COLORTERM before creating the
-	// tcell screen. Note that even though apprunner.Start() below will create
-	// a new screen, it will use a terminfo that it constructed the first time
-	// we call NewApp(), because tcell stores these in a global map. So if the
-	// first terminfo is created in an environment with COLORTERM=truecolor,
-	// the terminfo Go struct is extended with codes that emit truecolor-compatible
-	// ansi codes for colors. Then if I later create a new screen without COLORTERM,
-	// tcell will still use the extended terminfo struct and emit truecolor-codes
-	// anyway.
-	//
-	// If you are using base16-shell, the lowest colors 0-21 in the 256 color space
-	// will be remapped to whatever colors the terminal base16 theme sets up. If you
-	// are using a termshark theme that expresses colors in RGB style (#7799AA), and
-	// termshark is running in a 256-color terminal, then termshark will find the closest
-	// match for the RGB color in the 256 color-space. But termshark assumes that colors
-	// 0-21 are set up normally, and not remapped. If the closest match is one of those
-	// colors, then the theme won't look as expected. A workaround is to tell
-	// gowid not to use colors 0-21 when finding the closest match.
-	if profiles.ConfKeyExists("main.ignore-base16-colors") {
-		gowid.IgnoreBase16 = profiles.ConfBool("main.ignore-base16-colors", false)
-	} else {
-		// Try to auto-detect whether or not base16-shell is installed and in-use
-		gowid.IgnoreBase16 = (os.Getenv("BASE16_SHELL") != "")
-	}
-	if gowid.IgnoreBase16 {
-		log.Infof("Will not consider colors 0-21 from the terminal 256-color-space when interpolating theme colors")
-		// If main.respect-colorterm=true then termshark will leave COLORTERM set and use
-		// 24-bit color if possible. The problem with this, in the presence of base16, is that
-		// some terminal-emulators - e.g. gnome-terminal - still seems to map RGB ANSI codes
-		// colors that are set at values 0-21 in the 256-color space. I'm not sure if this is
-		// just an implementation snafu, or if something else is going on... In any case,
-		// termshark will fall back to 256-colors if base16 is detected because I can
-		// programmatically avoid choosing colors 0-21 for anything termshark needs.
-		if os.Getenv("COLORTERM") != "" && !profiles.ConfBool("main.respect-colorterm", false) {
-			log.Infof("Pessimistically disabling 24-bit color to avoid conflicts with base16")
-			os.Unsetenv("COLORTERM")
-		}
 	}
 
 	// the app variable is created here so I can bind it in the defer below

@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1802,25 +1801,14 @@ func packetNumberFromTableRow(tableRow int) (termshark.JumpPos, error) {
 		return termshark.JumpPos{}, fmt.Errorf("Error looking up packet at row %v", tableRow)
 	}
 
-	// e.g. packet #123
-
-	var summary string
-	if len(Loader.PsmlData()) > int(packetRowId) {
-		summary = psmlSummary(Loader.PsmlData()[packetRowId]).String()
-	}
-
-	if int(packetRowId) >= len(Loader.PsmlData()) {
+	packetNum, row, ok := Loader.PacketAtRow(int(packetRowId))
+	if !ok {
 		return termshark.JumpPos{}, fmt.Errorf("Packet %d is not loaded.", packetRowId)
-	}
-
-	packetNum, err := strconv.Atoi(Loader.PsmlData()[packetRowId][0])
-	if err != nil {
-		return termshark.JumpPos{}, fmt.Errorf("Unexpected error determining no. of packet %d: %v.", tableRow, err)
 	}
 
 	return termshark.JumpPos{
 		Pos:     packetNum,
-		Summary: summary,
+		Summary: psmlSummary(row).String(),
 	}, nil
 }
 

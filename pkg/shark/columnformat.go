@@ -5,10 +5,9 @@
 package shark
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,6 +166,8 @@ type ColumnsFromTshark struct {
 // Singleton
 var validColumns *ColumnsFromTshark
 
+const tsharkColumnsCache = "tsharkcolumnsv3.gob.gz"
+
 var TsharkColumnsCacheOldError = fmt.Errorf("The cached tshark columns database is out of date")
 var ColumnsFormatError = fmt.Errorf("The supplied list of columns and names is invalid")
 
@@ -199,7 +200,7 @@ func InitValidColumns() error {
 		if err != nil {
 			log.Warnf("Did not generate tshark column formats (%v)", err)
 		} else {
-			err = termshark.WriteGob(termshark.CacheFile("tsharkcolumnsv2.gob.gz"), validColumns.fields)
+			err = termshark.WriteGob(termshark.CacheFile(tsharkColumnsCache), validColumns.fields)
 			if err != nil {
 				log.Warnf("Could not serialize tshark column formats (%v)", err)
 			}
@@ -218,7 +219,7 @@ func InitValidColumns() error {
 }
 
 func (w *ColumnsFromTshark) InitFromCache() error {
-	newer, err := termshark.FileNewerThan(termshark.CacheFile("tsharkcolumnsv2.gob.gz"), termshark.DirOfPathCommandUnsafe(termshark.TSharkBin()))
+	newer, err := termshark.FileNewerThan(termshark.CacheFile(tsharkColumnsCache), termshark.DirOfPathCommandUnsafe(termshark.TSharkBin()))
 	if err != nil {
 		return err
 	}
@@ -228,7 +229,7 @@ func (w *ColumnsFromTshark) InitFromCache() error {
 	}
 
 	f := []PsmlColumnSpec{}
-	err = termshark.ReadGob(termshark.CacheFile("tsharkcolumnsv2.gob.gz"), &f)
+	err = termshark.ReadGob(termshark.CacheFile(tsharkColumnsCache), &f)
 	if err != nil {
 		return err
 	}
@@ -239,33 +240,44 @@ func (w *ColumnsFromTshark) InitFromCache() error {
 }
 
 func (w *ColumnsFromTshark) InitNoCache() error {
-	re := regexp.MustCompile("\\s+")
-
-	cmd := exec.Command(termshark.TSharkBin(), []string{"-G", "column-formats"}...)
-
-	out, err := cmd.StdoutPipe()
+	cmd := exec.Command(termshark.TSharkBin(), "-G", "column-formats")
+	out, err := cmd.Output()
 	if err != nil {
-		return err
+		return fmt.Errorf("read tshark column formats: %w", err)
 	}
 
-	cmd.Start()
+	w.fields = parseTsharkColumnFormats(out)
+	return nil
+}
 
-	w.fields = make([]PsmlColumnSpec, 0, 128)
+func parseTsharkColumnFormats(out []byte) []PsmlColumnSpec {
+	columns := make([]PsmlColumnSpec, 0, 128)
+	for len(out) > 0 {
+		line := out
+		if end := bytes.IndexByte(out, '\n'); end >= 0 {
+			line, out = out[:end], out[end+1:]
+		} else {
+			out = nil
+		}
 
-	scanner := bufio.NewScanner(out)
-	for scanner.Scan() {
-		fields := re.Split(scanner.Text(), 2)
-		if len(fields) == 2 && strings.HasPrefix(fields[0], "%") {
-			w.fields = append(w.fields, PsmlColumnSpec{
-				Field: PsmlField{Token: fields[0]},
-				Name:  fields[1],
+		sep := bytes.IndexAny(line, " \t")
+		if sep <= 0 || line[0] != '%' {
+			continue
+		}
+		name := line[sep+1:]
+		// Newer TShark versions append the registered field in a third tab-separated column.
+		if end := bytes.IndexByte(name, '\t'); end >= 0 {
+			name = name[:end]
+		}
+		name = bytes.TrimSpace(name)
+		if len(name) != 0 {
+			columns = append(columns, PsmlColumnSpec{
+				Field: PsmlField{Token: string(line[:sep])},
+				Name:  string(name),
 			})
 		}
 	}
-
-	cmd.Wait()
-
-	return nil
+	return columns
 }
 
 //======================================================================

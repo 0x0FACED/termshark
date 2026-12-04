@@ -1,599 +1,529 @@
 // Copyright 2019-2022 Graham Clark. All rights reserved.  Use of this source code is governed by the MIT license
 // that can be found in the LICENSE file.
 
+//go:build tshark
 // +build tshark
 
 package pcap
 
 import (
-	"bytes"
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
 	"io"
-	"os"
-	"regexp"
-	"strings"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/gcla/termshark/v2"
-
-	"github.com/stretchr/testify/assert"
+	"github.com/gcla/gowid"
+	"github.com/gcla/termshark/v2/pkg/summary"
+	"github.com/stretchr/testify/require"
 )
 
-//======================================================================
+const tsharkTestTimeout = 15 * time.Second
 
-var ensureGoroutinesStopWG2 sync.WaitGroup
+var tsharkFixture = filepath.Join("testdata", "1.pcap")
 
-func init() {
-	Goroutinewg = &ensureGoroutinesStopWG2
+func TestTSharkOfflineLoad(t *testing.T) {
+	h := newTSharkTestLoader(t, Commands{Args: []string{"-n"}})
+
+	load := newTSharkCallbacks(t, PsmlCode)
+	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.pump(t, "unfiltered summaries", load.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.False(t, h.LoadWasCancelled())
+	require.Equal(t, tsharkFixture, h.Pcap())
+	require.Equal(t, 18, h.NumLoaded())
+	requireTSharkSummary(t, h.PsmlData()[0], "1", "192.168.86.246", "52.20.230.126", "129")
+	require.Equal(t, "18", h.PsmlData()[17][0])
+
+	cache := h.loadDetails(t)
+	require.Len(t, cache.Pdml, 18)
+	require.Len(t, cache.Pcap, 18)
+	requireTSharkFrame(t, cache, 0, "1", "129", "8931443893c43a4c271b5007a912ee728a4f430f9397385c9a2188df1374caba")
+
+	// Sparse matches expose any mixup between the visible row and the original frame.
+	const filter = "frame.number == 2 || frame.number == 7"
+	load = newTSharkCallbacks(t, PsmlCode)
+	h.Reload(filter, load, nil)
+	h.pump(t, "filtered summaries", load.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.False(t, h.LoadWasCancelled())
+	require.Equal(t, tsharkFixture, h.Pcap())
+	require.Equal(t, filter, h.DisplayFilter())
+	require.Equal(t, 2, h.NumLoaded())
+	requireTSharkSummary(t, h.PsmlData()[0], "2", "52.20.230.126", "192.168.86.246", "103")
+	requireTSharkSummary(t, h.PsmlData()[1], "7", "192.168.86.246", "239.255.255.250", "143")
+	require.Equal(t, map[int]int{2: 0, 7: 1}, h.PacketNumberMap)
+	require.Equal(t, map[int]int{0: 2, 2: 7}, h.PacketNumberOrder)
+	_, cached := h.CacheAt(0)
+	require.False(t, cached, "unfiltered packet details must not survive reload")
+
+	cache = h.loadDetails(t)
+	require.Len(t, cache.Pdml, 2)
+	require.Len(t, cache.Pcap, 2)
+	requireTSharkFrame(t, cache, 0, "2", "103", "e022a710823b2f9eee043296b85da35705cce9480bda2883e07dc0d453893cae")
+	requireTSharkFrame(t, cache, 1, "7", "143", "2cc748c76914ea6b255c83d52ae834d0896567250995778828eb56cb4cf914cb")
+
+	clear := newTSharkCallbacks(t, NoneCode)
+	h.ClearPcap(clear)
+	h.pump(t, "clear capture", clear.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.True(t, h.Empty())
+	require.Empty(t, h.Pcap())
+	require.Empty(t, h.DisplayFilter())
+	require.Empty(t, h.PsmlHeaders())
+	h.requireNoPackets(t)
+
+	// An open capture with no matching frames is distinct from a cleared loader.
+	load = newTSharkCallbacks(t, PsmlCode)
+	h.LoadPcap(tsharkFixture, "frame.number == 999", load, nil)
+	h.pump(t, "EOF with no matching packets", load.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.False(t, h.LoadWasCancelled())
+	require.Equal(t, tsharkFixture, h.Pcap())
+	h.requireNoPackets(t)
 }
 
-//======================================================================
+func TestTSharkFrameIdentityWithCustomColumns(t *testing.T) {
+	tests := []struct {
+		name   string
+		format string
+		rows   [][]string
+	}{
+		{
+			name:   "no visible number column",
+			format: `"Internal frame","%m","Source","%s"`,
+			rows:   [][]string{{"52.20.230.126"}, {"192.168.86.246"}},
+		},
+		{
+			name:   "number column moved",
+			format: `"Internal frame","%m","Source","%s","No.","%m"`,
+			rows:   [][]string{{"52.20.230.126", "2"}, {"192.168.86.246", "7"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Override the displayed columns in TShark without changing global profiles.
+			h := newTSharkTestLoader(t, Commands{
+				Args:     []string{"-n"},
+				PsmlArgs: []string{"-o", "gui.column.format:" + tt.format},
+			})
+			load := newTSharkCallbacks(t, PsmlCode)
+			h.LoadPcap(tsharkFixture, "frame.number == 2 || frame.number == 7", load, nil)
+			h.pump(t, "custom column summaries", load.done, OpsChan)
+			require.Equal(t, len(tt.rows), h.NumLoaded())
+			for row, want := range []int{2, 7} {
+				number, summary, ok := h.PacketAtRow(row)
+				require.True(t, ok)
+				require.Equal(t, want, number)
+				require.Equal(t, tt.rows[row], summary)
+			}
 
-// Test using same commands that termshark uses - load 1.pcap. Also tests re-use of a loader.
-func TestRealProcs(t *testing.T) {
-	loader := NewPcapLoader(Commands{})
-	// Make sure we can re-use the same loader, because that's what termshark does
-	for _, _ = range []int{1, 2, 3} {
-		assert.NotEqual(t, nil, loader)
-
-		// Save now because when psml load finishes, a new one is created
-		psmlFinChan := loader.PsmlFinishedChan
-		pdmlFinChan := loader.Stage2FinishedChan
-
-		fmt.Printf("about to load real pcap\n")
-		updater := struct {
-			*pdmlAction
-			*waitForEnd
-			//*whenIdler
-		}{
-			newPdmlAction(), newWaitForEnd(),
-		}
-		loader.doLoadPcapOperation("testdata/1.pcap", "", updater, func() {})
-
-		<-updater.end
-		fmt.Printf("done loading real pcap\n")
-
-		assert.Equal(t, 18, len(loader.PacketPsmlData))
-		assert.Equal(t, "192.168.86.246", loader.PacketPsmlData[0][2])
-
-		<-psmlFinChan
-		assert.Equal(t, LoaderState(LoadingPsml), loader.State())
-		loader.SetState(loader.State() & ^LoadingPsml)
-
-		// No pdml yet
-		_, ok := loader.PacketCache.Get(0)
-		assert.Equal(t, false, ok)
-
-		updater = struct {
-			*pdmlAction
-			*waitForEnd
-		}{
-			newPdmlAction(), newWaitForEnd(),
-		}
-		instructions := []LoadPcapSlice{{0, false}}
-
-		// Won't work yet because state needs to be LoadingPdml - so call again below
-		instructionsAfter := ProcessPdmlRequests(instructions, loader, updater)
-		assert.Equal(t, LoaderState(LoadingPdml), loader.State())
-		assert.Equal(t, 1, len(instructionsAfter)) // not done yet - need to get to right state
-
-		// Load first 1000 rows of pcap as pdml+pcap
-		instructionsAfter = ProcessPdmlRequests(instructions, loader, updater)
-		<-pdmlFinChan
-		assert.Equal(t, LoaderState(LoadingPdml), loader.State())
-		loader.SetState(loader.State() & ^LoadingPdml) // manually reset state, termshark handles this
-		assert.Equal(t, 0, len(instructionsAfter))
-
-		cei, ok := loader.PacketCache.Get(0)
-		assert.Equal(t, true, ok)
-		ce := cei.(CacheEntry)
-		assert.Equal(t, true, ce.PdmlComplete)
-		assert.Equal(t, true, ce.PcapComplete)
-		assert.Equal(t, 18, len(ce.Pdml))
-		assert.Equal(t, 18, len(ce.Pcap))
-
-		assert.Equal(t, loader.State(), LoaderState(0))
-
-		// Now clear for next run
-		fmt.Printf("ABOUT TO CLEAR\n")
-		waitForClear := newWaitForClear()
-		loader.doClearPcapOperation(waitForClear, func() {})
-
-		assert.Equal(t, loader.State(), LoaderState(0))
-		// for _, fn := range waitForClear.idle {
-		// 	fn()
-		// }
-		<-waitForClear.end
-
-		_, ok = loader.PacketCache.Get(0)
-		assert.Equal(t, false, ok)
-
-		// So that the next run isn't rejected for being the same
-		fmt.Printf("clearing filename state\n")
-		loader.pcap = ""
-		loader.displayFilter = ""
+			cache := h.loadDetails(t)
+			require.Len(t, cache.Pdml, 2)
+			require.Len(t, cache.Pcap, 2)
+			requireTSharkFrame(t, cache, 0, "2", "103", "e022a710823b2f9eee043296b85da35705cce9480bda2883e07dc0d453893cae")
+			requireTSharkFrame(t, cache, 1, "7", "143", "2cc748c76914ea6b255c83d52ae834d0896567250995778828eb56cb4cf914cb")
+		})
 	}
 }
 
-//======================================================================
+func TestTSharkCancelOfflineSummaries(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	h := newTSharkTestLoader(t, gatedPsmlCommands{
+		Commands: Commands{Args: []string{"-n"}},
+		started:  started,
+		release:  release,
+	})
+	var once sync.Once
+	resume := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(resume)
 
-// an io.Reader that will never hit EOF and will provide data like reading from an interface
-type pcapLooper struct {
-	io.Reader
+	load := newTSharkCallbacks(t, PsmlCode)
+	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.pump(t, "TShark summary process startup", started, OpsChan)
+	require.True(t, h.LoadingAnything())
+	h.StopLoadPsmlAndIface(load)
+	resume()
+	h.pump(t, "cancelled summary load", load.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.True(t, h.LoadWasCancelled())
+	require.Equal(t, tsharkFixture, h.Pcap())
 }
 
-var _ io.Reader = (*pcapLooper)(nil)
+func TestTSharkCancelOfflineDetails(t *testing.T) {
+	t.Run("before PID publication", func(t *testing.T) {
+		release := make(chan struct{})
+		pdml := newGatedStage2Command("PDML", 41, release)
+		pcap := newGatedStage2Command("captured bytes", 42, release)
+		h := loadStage2Fixture(t, &gatedStage2Commands{
+			Commands: Commands{Args: []string{"-n"}},
+			pdml:     pdml,
+			pcap:     pcap,
+		})
+		var once sync.Once
+		resume := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(resume)
 
-func newPcapLooper(prefix string, suffix string, stopper iStopLoop) *pcapLooper {
-	looper := newLoopReader(func() io.ReadCloser {
-		file, err := os.Open(fmt.Sprintf("testdata/%s.%s-body", prefix, suffix))
-		if err != nil {
-			panic(err)
-		}
-		return file
-	}, 100000, stopper)
-
-	fileh, err := os.Open(fmt.Sprintf("testdata/%s.%s-header", prefix, suffix))
-	if err != nil {
-		panic(err)
-	}
-
-	res := &pcapLooper{
-		Reader: io.MultiReader(fileh, looper),
-	}
-
-	return res
-}
-
-//======================================================================
-
-var hdr []byte = []byte{
-	0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
-}
-
-var pkt []byte = []byte{
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x39, 0x00, 0x00, 0x00, 0x39, 0x00, 0x00, 0x00,
-	//
-	0x30, 0xfd, 0x38, 0xd2, 0x76, 0x12, 0xe8, 0xde,
-	0x27, 0x19, 0xde, 0x6c, 0x08, 0x00, 0x45, 0x00,
-	0x00, 0x2b, 0x93, 0x80, 0x40, 0x00, 0x40, 0x11,
-	0xdc, 0x5d, 0xc0, 0xa8, 0x56, 0xf6, 0x45, 0xae,
-	0x00, 0x00,
-	0xb6, 0x87,
-	0x22, 0x61, 0x00, 0x17,
-	0xb0, 0xd4, 0x05, 0x0a, 0x06, 0xae, 0x1a, 0xae,
-	0x1a, 0xae, 0x1a, 0xae, 0x1a, 0xae, 0x1a, 0xae,
-	0x1a,
-}
-
-type portfn func() int
-
-type hackedPacket struct {
-	idx      int
-	port     portfn
-	actual   io.Reader
-	stopper  iStopLoop
-	foocount int
-}
-
-var _ io.Reader = (*hackedPacket)(nil)
-
-func (r *hackedPacket) Read(p []byte) (int, error) {
-	if r.actual == nil {
-		if r.stopper != nil {
-			err := r.stopper.shouldStop()
-			if err != nil {
-				return 0, err
+		details := h.startDetails(t)
+		h.pump(t, "PDML process startup", pdml.started, nil)
+		h.pump(t, "captured bytes process startup", pcap.started, nil)
+		// Both processes have started, but Start has not returned, so the
+		// supervisor cannot have received either PID yet.
+		h.stopLoadPdml()
+		resume()
+		h.requireCancelledDetails(t, details.done)
+		for _, cmd := range []*gatedStage2Command{pdml, pcap} {
+			select {
+			case <-cmd.waited:
+			default:
+				t.Errorf("%s command did not finish Wait before stage 2 ended", cmd.name)
 			}
 		}
 
-		data := []byte(pkt)
-		p := r.port()
-		data[r.idx+1] = byte(p & 0xff)
-		data[r.idx+0] = byte((p & 0xff00) >> 8)
-		//r.actual = strings.NewReader(string(data))
-		r.actual = bytes.NewReader(data)
-	}
-	resi, rese := r.actual.Read(p)
-	return resi, rese
-}
-
-func newPortLooper(pfn portfn, stopper iStopLoop) io.Reader {
-	readers := make([]io.Reader, 65536)
-	for i := 0; i < len(readers); i++ {
-		readers[i] = &hackedPacket{idx: 34 + 16, port: pfn, stopper: stopper, foocount: i}
-	}
-	readers = append([]io.Reader{strings.NewReader(string(hdr))}, readers...)
-	return io.MultiReader(readers...)
-}
-
-//======================================================================
-
-type fakeIfaceCmd struct {
-	*simpleCmd
-	output io.Writer
-	input  io.Reader
-}
-
-func newLoopingIfaceCmd(prefix string, stopper iStopLoop) *fakeIfaceCmd {
-	return &fakeIfaceCmd{
-		simpleCmd: newSimpleCmd(strings.NewReader("")),
-		input:     newPcapLooper(prefix, "pcap", stopper), // loop forever until stopper signals to end
-	}
-}
-
-func newHackedIfaceCmd(pfn portfn, stopper iStopLoop) *fakeIfaceCmd {
-	return &fakeIfaceCmd{
-		simpleCmd: newSimpleCmd(strings.NewReader("")),
-		input:     newPortLooper(pfn, stopper), // loop forever until stopper signals to end
-	}
-}
-
-func (f *fakeIfaceCmd) Start() error {
-	err := f.simpleCmd.Start()
-	if err != nil {
-		return err
-	}
-	termshark.TrackedGo(func() {
-		n, err := io.Copy(f.output, f.input)
-		if err != nil {
-			//panic(err)
-			//log.Infof("GCLA: err is %T", err)
+		// EOF caused by Kill must not turn a cancelled chunk into a cache
+		// hit that skips the next request for the same row.
+		if cache, ok := h.CacheAt(0); ok {
+			require.False(t, cache.Complete(), "cancelled details must not be cached as complete")
 		}
-	}, Goroutinewg)
+		cache := h.loadDetails(t)
+		require.Len(t, cache.Pdml, 18)
+		require.Len(t, cache.Pcap, 18)
+		requireTSharkFrame(t, cache, 0, "1", "129", "8931443893c43a4c271b5007a912ee728a4f430f9397385c9a2188df1374caba")
+	})
+
+	t.Run("during command construction", func(t *testing.T) {
+		building, release := make(chan struct{}), make(chan struct{})
+		pdml := newGatedStage2Command("PDML", 41, nil)
+		pcap := newGatedStage2Command("captured bytes", 42, nil)
+		h := loadStage2Fixture(t, &gatedStage2Commands{
+			Commands:     Commands{Args: []string{"-n"}},
+			pdml:         pdml,
+			pcap:         pcap,
+			building:     building,
+			releaseBuild: release,
+		})
+		var once sync.Once
+		resume := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(resume)
+
+		details := h.startDetails(t)
+		h.pump(t, "PDML command construction", building, nil)
+		const filter = "frame.number == 7"
+		load := newTSharkCallbacks(t, PsmlCode)
+		h.Reload(filter, load, nil)
+		resume()
+		h.requireCancelledDetails(t, details.done)
+		for _, cmd := range []*gatedStage2Command{pdml, pcap} {
+			select {
+			case <-cmd.started:
+				t.Errorf("%s command started after cancellation", cmd.name)
+			default:
+			}
+		}
+
+		h.pump(t, "filtered summaries after stage 2 cancellation", load.done, OpsChan)
+		require.Equal(t, filter, h.DisplayFilter())
+		require.Equal(t, 1, h.NumLoaded())
+		_, cached := h.CacheAt(0)
+		require.False(t, cached, "old details must not survive the filter change")
+		cache := h.loadDetails(t)
+		require.Len(t, cache.Pdml, 1)
+		require.Len(t, cache.Pcap, 1)
+		requireTSharkFrame(t, cache, 0, "7", "143", "2cc748c76914ea6b255c83d52ae834d0896567250995778828eb56cb4cf914cb")
+	})
+}
+
+func loadStage2Fixture(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
+	t.Helper()
+	h := newTSharkTestLoader(t, cmds)
+	load := newTSharkCallbacks(t, PsmlCode)
+	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.pump(t, "summaries before stage 2", load.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	require.Equal(t, 18, h.NumLoaded())
+	return h
+}
+
+func (h *tsharkTestLoader) requireCancelledDetails(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	h.pump(t, "cancelled PDML and captured bytes", done, nil)
+	select {
+	case <-h.Stage2FinishedChan:
+	default:
+		t.Fatal("stage 2 end callback ran without closing Stage2FinishedChan")
+	}
+	require.False(t, h.LoadingAnything())
+}
+
+// Only the first PDML and bytes commands are gated. Subsequent requests use
+// the real offline TShark commands to verify that details can load again.
+type gatedStage2Commands struct {
+	Commands
+	pdml, pcap   *gatedStage2Command
+	building     chan<- struct{}
+	releaseBuild <-chan struct{}
+}
+
+func (c *gatedStage2Commands) Pdml(source, filter string) IPcapCommand {
+	if c.pdml == nil {
+		return c.Commands.Pdml(source, filter)
+	}
+	if c.building != nil {
+		close(c.building)
+		<-c.releaseBuild
+	}
+	cmd := c.pdml
+	c.pdml = nil
+	return cmd
+}
+
+func (c *gatedStage2Commands) Pcap(source, filter string) IPcapCommand {
+	if c.pcap == nil {
+		return c.Commands.Pcap(source, filter)
+	}
+	cmd := c.pcap
+	c.pcap = nil
+	return cmd
+}
+
+type gatedStage2Command struct {
+	name         string
+	pid          int
+	releaseStart <-chan struct{}
+	started      chan struct{}
+	killed       chan struct{}
+	waited       chan struct{}
+	killOnce     sync.Once
+}
+
+func newGatedStage2Command(name string, pid int, releaseStart <-chan struct{}) *gatedStage2Command {
+	return &gatedStage2Command{
+		name:         name,
+		pid:          pid,
+		releaseStart: releaseStart,
+		started:      make(chan struct{}),
+		killed:       make(chan struct{}),
+		waited:       make(chan struct{}),
+	}
+}
+
+func (c *gatedStage2Command) String() string          { return c.name }
+func (c *gatedStage2Command) Pid() int                { return c.pid }
+func (c *gatedStage2Command) StderrSummary() []string { return nil }
+func (c *gatedStage2Command) StdoutReader() (io.ReadCloser, error) {
+	return io.NopCloser(c), nil
+}
+
+func (c *gatedStage2Command) Start() error {
+	close(c.started)
+	if c.releaseStart == nil {
+		return errors.New("unexpected stage 2 process start")
+	}
+	<-c.releaseStart
 	return nil
 }
 
-func (f *fakeIfaceCmd) Kill() error {
-	return f.simpleCmd.Kill()
+func (c *gatedStage2Command) Read([]byte) (int, error) {
+	<-c.killed
+	return 0, io.EOF
 }
 
-func (f *fakeIfaceCmd) Signal(s os.Signal) error {
-	return f.Kill()
+func (c *gatedStage2Command) Kill() error {
+	c.killOnce.Do(func() { close(c.killed) })
+	return nil
 }
 
-func (f *fakeIfaceCmd) StdoutPipe() (io.ReadCloser, error) {
-	panic(nil)
+func (c *gatedStage2Command) Wait() error {
+	<-c.killed
+	close(c.waited)
+	return nil
 }
 
-func (f *fakeIfaceCmd) Stdout() io.Writer {
-	return f.output
-}
-
-func (f *fakeIfaceCmd) SetStdout(w io.WriteCloser) {
-	f.output = w
-}
-
-//======================================================================
-
-type fakeIface struct {
-	prefix  string
-	stopper iStopLoop
-}
-
-func (f *fakeIface) Iface(iface string, filter string, tmpfile string) IBasicCommand {
-	return newLoopingIfaceCmd(f.prefix, f.stopper)
-}
-
-//======================================================================
-
-type hackedIface struct {
-	stopper iStopLoop
-	pfn     portfn
-}
-
-func (f *hackedIface) Iface(iface string, filter string, tmpfile string) IBasicCommand {
-	return newHackedIfaceCmd(f.pfn, f.stopper)
-}
-
-//======================================================================
-
-type IIface interface {
-	Iface(iface string, filter string, tmpfile string) IBasicCommand
-}
-
-type fakeIfaceCommands struct {
-	fake IIface
+// Hold the loader at the real process's Start return so cancellation happens
+// before it can consume the fixture, independent of how fast TShark runs.
+type gatedPsmlCommands struct {
 	Commands
+	started chan<- struct{}
+	release <-chan struct{}
 }
 
-var _ ILoaderCmds = fakeIfaceCommands{}
-
-func (c fakeIfaceCommands) Iface(iface string, captureFilter string, tmpfile string) IBasicCommand {
-	return c.fake.Iface(iface, captureFilter, tmpfile)
+func (c gatedPsmlCommands) Psml(source interface{}, filter string) IPcapCommand {
+	return gatedPsmlCommand{c.Commands.Psml(source, filter), c.started, c.release}
 }
 
-//======================================================================
-
-type inputStoppedError struct{}
-
-func (e inputStoppedError) Error() string {
-	return "Test stopped input"
+type gatedPsmlCommand struct {
+	IPcapCommand
+	started chan<- struct{}
+	release <-chan struct{}
 }
 
-type chanerr struct {
-	err   error
-	valid bool
-}
-
-type chanfn func() <-chan chanerr
-
-type waitForAnswer struct {
-	ch chanfn
-}
-
-var _ iStopLoop = (*waitForAnswer)(nil)
-
-func (s *waitForAnswer) shouldStop() error {
-	errv := <-s.ch()
-	if errv.valid {
-		return errv.err
-	} else {
-		return inputStoppedError{}
+func (c gatedPsmlCommand) Start() error {
+	if err := c.IPcapCommand.Start(); err != nil {
+		return err
 	}
+	close(c.started)
+	<-c.release
+	return nil
 }
 
-//======================================================================
+type queuedTSharkRunner chan gowid.RunFunction
 
-func TestIface1(t *testing.T) {
-	answerChan := make(chan chanerr)
-	getChan := func() <-chan chanerr {
-		return answerChan
-	}
+func (r queuedTSharkRunner) Run(fn gowid.RunFunction) {
+	r <- fn
+}
 
-	fakeIfaceCmd := &fakeIface{
-		prefix: "2",
-		stopper: &waitForAnswer{
-			ch: getChan,
-		},
+type tsharkTestLoader struct {
+	*PacketLoader
+	runner queuedTSharkRunner
+}
+
+func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
+	t.Helper()
+	_, err := exec.LookPath("tshark")
+	require.NoError(t, err, "the tshark build tag requires TShark on PATH")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("WIRESHARK_CONFIG_DIR", home)
+	t.Setenv("LC_ALL", "C")
+
+	var workers sync.WaitGroup
+	oldWG, oldSummaryWG, oldOps := Goroutinewg, summary.Goroutinewg, OpsChan
+	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, make(chan gowid.RunFunction, 100)
+	runner := make(queuedTSharkRunner)
+	h := &tsharkTestLoader{
+		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner)},
+		runner:       runner,
 	}
-	loader := NewPcapLoader(fakeIfaceCommands{
-		fake: fakeIfaceCmd,
+	t.Cleanup(func() {
+		h.CloseMain()
+		stopped := make(chan struct{})
+		go func() {
+			workers.Wait()
+			close(stopped)
+		}()
+		h.pump(t, "loader shutdown", stopped, nil)
+		Goroutinewg, summary.Goroutinewg, OpsChan = oldWG, oldSummaryWG, oldOps
 	})
-
-	// Save now because when psml load finishes, a new one is created
-	psmlFinChan := loader.PsmlFinishedChan
-	//ifaceFinChan := loader.IfaceFinishedChan
-
-	updater := newWaitForEnd()
-	ch := make(chan struct{})
-
-	// Start the packet generation and reading process
-	loader.doLoadInterfaceOperation("dummy", "", "", updater, func() { close(ch) })
-	<-ch
-
-	fmt.Printf("fake sleep\n")
-	time.Sleep(1 * time.Second)
-
-	read := 10000
-	fmt.Printf("reading %d packets from looper\n", read)
-	for i := 0; i < read-1; i++ { // otherwise it reads one too many
-		answerChan <- chanerr{err: nil, valid: true}
-	}
-
-	fmt.Printf("giving processes time to catch up\n")
-	time.Sleep(2 * time.Second)
-
-	fmt.Printf("stopping iface read\n")
-	ch = make(chan struct{})
-	updater = newWaitForEnd()
-
-	// Stop the packet generation and reading process
-	loader.doStopLoadOperation(updater, func() {
-		close(ch)
-	})
-	close(answerChan)
-	fmt.Printf("waiting for loader to signal end\n")
-	<-psmlFinChan
-
-	fmt.Printf("done loading interface pcap\n")
-
-	assert.NotEqual(t, 0, len(loader.PacketPsmlData))
-	assert.Equal(t, read, len(loader.PacketPsmlData))
-	assert.Equal(t, "192.168.44.123", loader.PacketPsmlData[0][2])
-
-	assert.Equal(t, LoaderState(LoadingPsml|LoadingIface), loader.State())
-	loader.SetState(loader.State() & ^(LoadingPsml | LoadingIface))
-
-	// After SetState call, state should be idle, meaning my channel will be closed at last
-	<-ch
-	fmt.Printf("waiting for updater end to signal end\n")
-	<-updater.end
-
-	// Now clear for next run
-	fmt.Printf("about to clear\n")
-	waitForClear := newWaitForClear()
-	ch = make(chan struct{})
-	loader.doClearPcapOperation(waitForClear, func() { close(ch) })
-	<-ch
-
-	assert.Equal(t, loader.State(), LoaderState(0))
-	// for _, fn := range waitForClear.idle {
-	// 	fn()
-	// }
-	<-waitForClear.end
-
-	assert.Equal(t, 0, len(loader.PacketPsmlData))
-
-	// So that the next run isn't rejected for being the same
-	fmt.Printf("clearing filename state\n")
-	loader.pcap = ""
-	loader.displayFilter = ""
+	return h
 }
 
-func TestIfaceNewFilter(t *testing.T) {
-	port := 0
-
-	pfn := func() int {
-		res := port
-		port++
-		return res
-	}
-
-	answerChan := make(chan chanerr)
-	getChan := func() <-chan chanerr {
-		return answerChan
-	}
-
-	hackedIfaceCmd := &hackedIface{
-		stopper: &waitForAnswer{
-			ch: getChan,
-		},
-		pfn: pfn,
-	}
-	cmds := fakeIfaceCommands{
-		fake: hackedIfaceCmd,
-	}
-	loader := NewPcapLoader(cmds)
-
-	// Save now because when psml load finishes, a new one is created
-	psmlFinChan := loader.PsmlFinishedChan
-
-	filtcount := 1000
-	updater := newWaitForEnd()
-	fmt.Printf("buggy foo doing load interface op\n")
-	ch := make(chan struct{})
-	loader.doLoadInterfaceOperation("dummy", "", fmt.Sprintf("frame.number <= %d", filtcount), updater, func() { close(ch) })
-	<-ch
-
-	fmt.Printf("fake sleep\n")
-	time.Sleep(1 * time.Second)
-
-	read := 30000
-	fmt.Printf("fake reading %d packets from looper\n", read)
-	for i := 0; i < read; i++ {
-		//fmt.Printf("loop 1: sending answerchan for %d\n", i)
-		answerChan <- chanerr{err: nil, valid: true}
-		//fmt.Printf("loop 1: sending answerchan for %d\n", i)
-	}
-
-	fmt.Printf("fake giving processes time to catch up\n")
-	time.Sleep(2 * time.Second)
-
-	fmt.Printf("fake stopping iface read\n")
-	ch = make(chan struct{})
-	loader.doStopLoadToIfaceOperation(func() { close(ch) })
-	close(answerChan)
-
-	fmt.Printf("fake waiting for loader to signal end\n")
-	<-psmlFinChan
-
-	fmt.Printf("fake done loading interface pcap\n")
-
-	fmt.Printf("fake num packets was %d\n", len(loader.PacketPsmlData))
-	assert.NotEqual(t, 0, len(loader.PacketPsmlData))
-	assert.Equal(t, filtcount, len(loader.PacketPsmlData))
-	assert.Equal(t, "192.168.86.246", loader.PacketPsmlData[0][2])
-
-	re, _ := regexp.Compile("^[0-9]+ ")
-
-	// Check the source port is correct for each packet read
-	for i := 0; i < filtcount; i++ {
-		s := loader.PacketPsmlData[i][6]
-		if re.MatchString(s) { // rule out those where tshark converts port to name
-			pref := fmt.Sprintf("%d", i)
-			res := strings.HasPrefix(s, pref)
-			assert.True(t, res)
+// Run queued main-loop work on the test goroutine. New operations may start
+// only when the previous stages' end callbacks and state updates have run.
+func (h *tsharkTestLoader) pump(t *testing.T, action string, done <-chan struct{}, ops <-chan gowid.RunFunction) {
+	t.Helper()
+	timer := time.NewTimer(tsharkTestTimeout)
+	defer timer.Stop()
+	for {
+		readyOps := ops
+		if h.LoadingAnything() {
+			readyOps = nil
+		}
+		select {
+		case <-done:
+			return
+		case fn := <-h.runner:
+			fn(nil)
+		case fn := <-readyOps:
+			fn(nil)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %s", action)
 		}
 	}
+}
 
-	assert.Equal(t, LoaderState(LoadingPsml|LoadingIface), loader.State())
-	loader.SetState(loader.State() & ^LoadingPsml)
+type tsharkCallbacks struct {
+	t    *testing.T
+	code HandlerCode
+	done chan struct{}
+}
 
-	// Now SetState called, can get these channel results
-	fmt.Printf("fake waiting for updater end to signal end\n")
-	<-updater.end
-	<-ch
+func newTSharkCallbacks(t *testing.T, code HandlerCode) tsharkCallbacks {
+	return tsharkCallbacks{t: t, code: code, done: make(chan struct{})}
+}
 
-	// Now reload with new filter
+func (c tsharkCallbacks) AfterEnd(code HandlerCode, _ gowid.IApp) {
+	if code == c.code {
+		close(c.done)
+	}
+}
 
-	// Save now because when psml load finishes, a new one is created
-	psmlFinChan = loader.PsmlFinishedChan
+func (c tsharkCallbacks) OnClear(_ HandlerCode, _ gowid.IApp) {
+	if c.code == NoneCode {
+		close(c.done)
+	}
+}
 
-	answerChan = make(chan chanerr)
-	filtcount = 1000
-	port = 0
-	updater = newWaitForEnd()
+func (c tsharkCallbacks) OnError(code HandlerCode, _ gowid.IApp, err error) {
+	c.t.Errorf("pcap loader error (handler %v): %v", code, err)
+}
 
-	fmt.Printf("buggy foo fake doing load interface op\n")
-	ch = make(chan struct{})
-	loader.doLoadInterfaceOperation("dummy", "", fmt.Sprintf("frame.number > 500 && frame.number <= %d", filtcount+500), updater, func() { close(ch) })
-	<-ch
-	//loader.doLoadInterfaceOperation("dummy", fmt.Sprintf("frame.number <= %d", filtcount+1), gwtest.D, updater)
+func (h *tsharkTestLoader) startDetails(t *testing.T) tsharkCallbacks {
+	t.Helper()
+	details := newTSharkCallbacks(t, PdmlCode)
+	remaining := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, details, nil)
+	require.Empty(t, remaining)
+	return details
+}
 
-	fmt.Printf("fake sleep 22\n")
-	time.Sleep(1 * time.Second)
+func (h *tsharkTestLoader) loadDetails(t *testing.T) CacheEntry {
+	t.Helper()
+	details := h.startDetails(t)
+	h.pump(t, "PDML and captured bytes", details.done, OpsChan)
+	require.False(t, h.LoadingAnything())
+	cache, ok := h.CacheAt(0)
+	require.True(t, ok)
+	require.True(t, cache.Complete())
+	return cache
+}
 
-	// The iface reader doesn't need to read more packets - we are only applying a new filter
+func (h *tsharkTestLoader) requireNoPackets(t *testing.T) {
+	t.Helper()
+	require.Empty(t, h.PsmlData())
+	require.Empty(t, h.PacketNumberMap)
+	require.Empty(t, h.PacketNumberOrder)
+	_, cached := h.CacheAt(0)
+	require.False(t, cached)
+}
 
-	fmt.Printf("loop 2: fake giving processes time to catch up\n")
-	time.Sleep(2 * time.Second)
+func requireTSharkSummary(t *testing.T, row []string, number, src, dst, length string) {
+	t.Helper()
+	require.Len(t, row, 7)
+	require.Equal(t, []string{number, src, dst, length}, []string{row[0], row[2], row[3], row[5]})
+}
 
-	fmt.Printf("loop 2: fake stopping iface read\n")
-	ich := loader.IfaceFinishedChan // save the channel here, because it is reassigned before closing
-	updater = newWaitForEnd()
-	ch = make(chan struct{})
-	loader.doStopLoadOperation(updater, func() { close(ch) })
-	// in case the read is blocked here
-	close(answerChan)
-
-	fmt.Printf("loop 2: fake waiting for loader to signal end\n")
-	<-psmlFinChan
-
-	fmt.Printf("fake num packets was %d\n", len(loader.PacketPsmlData))
-	assert.NotEqual(t, 0, len(loader.PacketPsmlData))
-	assert.Equal(t, filtcount, len(loader.PacketPsmlData))
-	// assert.Equal(t, "192.168.86.246", loader.PacketPsmlData[0][2])
-
-	// Check the source port is correct for each packet read
-	for i := 0; i < filtcount; i++ {
-		s := loader.PacketPsmlData[i][6]
-		if re.MatchString(s) { // rule out those where tshark converts port to name
-			pref := fmt.Sprintf("%d", i+500)
-			res := strings.HasPrefix(s, pref)
-			assert.True(t, res)
+// Compare the parsed frame identity and the SHA-256 of the entire captured
+// record from 1.pcap, without depending on TShark's PDML formatting.
+func requireTSharkFrame(t *testing.T, cache CacheEntry, row int, number, length, digest string) {
+	t.Helper()
+	var packet struct {
+		Protocols []struct {
+			Name   string `xml:"name,attr"`
+			Fields []struct {
+				Name string `xml:"name,attr"`
+				Show string `xml:"show,attr"`
+			} `xml:"field"`
+		} `xml:"proto"`
+	}
+	content := cache.Pdml[row].Packet().Content
+	require.NoError(t, xml.Unmarshal([]byte("<packet>"+string(content)+"</packet>"), &packet))
+	fields := make(map[string]string)
+	for _, protocol := range packet.Protocols {
+		if protocol.Name == "frame" {
+			for _, field := range protocol.Fields {
+				fields[field.Name] = field.Show
+			}
 		}
 	}
-
-	// stop iface
-	fmt.Printf("fake waiting for iface to stop\n")
-	//loader.stopLoadIface()
-	<-ich
-	fmt.Printf("fake iface stopped\n")
-
-	assert.Equal(t, LoaderState(LoadingPsml|LoadingIface), loader.State())
-	loader.SetState(0)
-
-	<-ch
-	fmt.Printf("loop 2: waiting for updater end to signal end\n")
-	<-updater.end
-	fmt.Printf("loop 2: done loading interface pcap\n")
-
-	// Now clear and test
-	fmt.Printf("loop 2: about to clear\n")
-	waitForClear := newWaitForClear()
-	ch = make(chan struct{})
-	loader.doClearPcapOperation(waitForClear, func() { close(ch) })
-	<-ch
-
-	assert.Equal(t, loader.State(), LoaderState(0))
-	<-waitForClear.end
-
-	assert.Equal(t, 0, len(loader.PacketPsmlData))
+	require.Equal(t, number, fields["frame.number"], "PDML frame for row %d", row)
+	require.Equal(t, length, fields["frame.len"], "PDML length for frame %s", number)
+	checksum := sha256.Sum256(cache.Pcap[row])
+	require.Equal(t, digest, hex.EncodeToString(checksum[:]), "captured bytes for frame %s", number)
 }
-
-//======================================================================
-
-func TestKeepThisLast2(t *testing.T) {
-	TestKeepThisLast(t)
-}
-
-//======================================================================
-// Local Variables:
-// mode: Go
-// fill-column: 78
-// End:

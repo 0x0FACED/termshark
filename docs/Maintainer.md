@@ -1,5 +1,33 @@
 # How to Package Termshark for Release
 
+## CI and GitHub Releases
+
+Pushes to `master` run the [CI workflow](../.github/workflows/go.yml) on Ubuntu with Go 1.26.x and TShark. To run the same build and test commands locally:
+
+```bash
+go build -mod=readonly ./...
+go test -mod=readonly -count=1 -timeout=90s ./...
+go test -mod=readonly -race -tags=tshark -count=1 -timeout=90s ./pkg/pcap
+```
+
+The `tshark`-tagged loader tests run real TShark against a checked-in pcap with Go's race detector. They require a C compiler for `-race`, but do not capture live traffic or require capture privileges.
+
+In the fork, enable GitHub Actions if prompted. Once CI is green, tag the intended `master` commit with an unused `v`-prefixed SemVer version. For example, to release the current remote tip:
+
+```bash
+git fetch origin
+git tag -a v2.4.1 origin/master -m "v2.4.1"
+git push origin refs/tags/v2.4.1
+```
+
+The [release workflow](../.github/workflows/release.yml) rejects tags outside `master` history and reruns CI on the tagged commit. It then publishes archives and `checksums.txt` (SHA-256) to the fork's GitHub Releases. Tags such as `v2.4.1-rc.1` publish as prereleases. Ordinary pushes do not publish anything.
+
+To build the archives locally without publishing, use GoReleaser v2.20.4 from the repository root. `--clean` replaces the local `dist/` directory:
+
+```bash
+goreleaser release --clean --snapshot
+```
+
 ## Termux (Android)
 
 I've been building use the termux docker builder.

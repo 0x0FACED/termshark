@@ -5,6 +5,15 @@
 ### Added
 
 - Better navigation defaults for the hex view, and some vim key integration (thanks @uzxmx).
+- GitHub Actions builds and tests pushes to `master` and publishes tagged releases with SHA-256 checksums.
+- Running `termshark` interactively without a source opens a capture interface picker instead of starting on interface 1.
+
+### Fixed
+
+- TShark column names no longer include the extra registered-field identifier emitted by newer versions of TShark.
+- Packet details, marks, and search use the original frame number even when the number column is hidden or moved.
+- Fixed races during packet-summary shutdown and when finalizing cached packet details.
+- Cancelling packet details during startup stops and waits for both readers; interrupted blocks can be loaded again.
 
 ## [2.4.0] - 2022-07-11
 ### Added

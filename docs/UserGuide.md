@@ -88,7 +88,12 @@ $ termshark -r test.pcap | cat
 
 ### Reading from an Interface
 
-Launch termshark like this to read from an interface:
+Run `termshark` in a terminal without a capture source to open the interface picker.
+The list comes from `tshark -D` and includes extcap sources when available.
+Use Up and Down to move, Enter to start capture, or Esc to exit without capturing.
+On Termux, running without a source still opens the file picker.
+
+To skip the picker, pass `-i` with an interface name or its number from `termshark -D`:
 
 ```bash
 termshark -i eth0
