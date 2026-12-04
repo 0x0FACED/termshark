@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.5.0-rc.2] - 2026-12-04
+
 ### Added
 
 - Added `install.sh` for non-root Linux/macOS installation with version selection, SHA-256 verification before unpacking, and `PATH`/`tshark` guidance; documented Windows zip installation.
@@ -199,7 +201,8 @@ termshark -i eth0 --tty=/dev/pts/5
 
 - Initial release.
 
-[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.5.0-rc.1...HEAD
+[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.5.0-rc.2...HEAD
+[2.5.0-rc.2]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.2
 [2.5.0-rc.1]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.1
 [1.0.0]: https://github.com/gcla/termshark/releases/tag/v1.0.0
 [2.0.0]: https://github.com/gcla/termshark/releases/tag/v2.0.0
