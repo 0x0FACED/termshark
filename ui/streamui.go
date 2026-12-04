@@ -53,8 +53,8 @@ type streamKey struct {
 
 type ManageStreamCache struct{}
 
-var _ pcap.INewSource = ManageStreamCache{}
-var _ pcap.IClear = ManageStreamCache{}
+var _ IGowidNewSource = ManageStreamCache{}
+var _ IGowidClear = ManageStreamCache{}
 
 // Make sure that existing stream widgets are discarded if the user loads a new pcap.
 func (t ManageStreamCache) OnNewSource(pcap.HandlerCode, gowid.IApp) {
@@ -155,7 +155,7 @@ func startStreamReassembly(app gowid.IApp) {
 			Loader.PcapPdml,
 			filterProto,
 			streamIndex.Val(),
-			app,
+			GowidRunner{App: app},
 			sh,
 		)
 	}
@@ -210,11 +210,11 @@ func (t *streamParseHandler) drainPacketIndices() int {
 	return curLen
 }
 
-func (t *streamParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
+func (t *streamParseHandler) BeforeBegin(code pcap.HandlerCode) {
 	if code&pcap.StreamCode == 0 {
 		return
 	}
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
+	t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		OpenPleaseWait(appView, app)
 	}))
 
@@ -227,7 +227,7 @@ func (t *streamParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) 
 	// Start this after widgets have been cleared, to get focus change
 	termshark.TrackedGo(func() {
 		fn := func() {
-			app.Run(gowid.RunFunction(func(app gowid.IApp) {
+			t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 				t.drainChunks()
 
 				if !t.openedStreams {
@@ -246,7 +246,7 @@ func (t *streamParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) 
 
 	termshark.TrackedGo(func() {
 		fn := func() {
-			app.Run(gowid.RunFunction(func(app gowid.IApp) {
+			t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 				t.drainPacketIndices()
 			}))
 		}
@@ -262,7 +262,7 @@ func (t *streamParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) 
 		for {
 			select {
 			case <-t.tick.C:
-				app.Run(gowid.RunFunction(func(app gowid.IApp) {
+				t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 					pleaseWaitSpinner.Update()
 				}))
 			case <-t.stopChunks:
@@ -283,11 +283,11 @@ func (t *streamParseHandler) AfterIndexEnd(success bool) {
 	}
 }
 
-func (t *streamParseHandler) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
+func (t *streamParseHandler) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.StreamCode == 0 {
 		return
 	}
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
+	t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		if !t.pleaseWaitClosed {
 			t.pleaseWaitClosed = true
 			ClosePleaseWait(app)
@@ -331,24 +331,17 @@ func (t *streamParseHandler) OnStreamChunk(chunk streams.IChunk) {
 	t.chunks <- chunk
 }
 
-func (t *streamParseHandler) OnError(code pcap.HandlerCode, app gowid.IApp, err error) {
+func (t *streamParseHandler) OnError(code pcap.HandlerCode, err error) {
 	if code&pcap.StreamCode == 0 {
 		return
 	}
 	log.Error(err)
 	if !Running {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", formatLoaderError(err))
 		RequestQuit()
 	} else if !profiles.ConfBool("main.suppress-tshark-errors", true) {
-		var errstr string
-		if kverr, ok := err.(gowid.KeyValueError); ok {
-			errstr = termshark.KeyValueErrorString(kverr)
-		} else {
-			errstr = fmt.Sprintf("%v", err)
-		}
-
-		app.Run(gowid.RunFunction(func(app gowid.IApp) {
-			OpenLongError(errstr, app)
+		t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
+			OpenLongError(formatLoaderError(err), app)
 		}))
 	}
 }

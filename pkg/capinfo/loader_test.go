@@ -15,18 +15,13 @@ import (
 
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/summary"
-	"github.com/gcla/gowid"
-	"github.com/gcla/gowid/gwtest"
 	"github.com/stretchr/testify/require"
 )
 
-type syncCapinfoApp struct {
-	gowid.IApp
-}
+type syncCapinfoRunner struct{}
 
-func (a syncCapinfoApp) Run(ev gowid.IAfterRenderEvent) error {
-	ev.RunThenRenderEvent(a)
-	return nil
+func (syncCapinfoRunner) Run(fn func()) {
+	fn()
 }
 
 type fakeCapinfoCmd struct {
@@ -120,13 +115,13 @@ func (c *capinfoTestCB) AfterCapinfoEnd(ok bool) {
 	c.mu.Unlock()
 }
 
-func (c *capinfoTestCB) AfterEnd(code pcap.HandlerCode, _ gowid.IApp) {
+func (c *capinfoTestCB) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.CapinfoCode != 0 {
 		close(c.endCh)
 	}
 }
 
-func (c *capinfoTestCB) OnError(_ pcap.HandlerCode, _ gowid.IApp, err error) {
+func (c *capinfoTestCB) OnError(_ pcap.HandlerCode, err error) {
 	c.mu.Lock()
 	c.errors = append(c.errors, err)
 	c.mu.Unlock()
@@ -145,7 +140,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &fakeCapinfoCmd{name: "capinfos-ok", pid: 10, out: "File name: test.pcap\n"}
 		cb := newCapinfoTestCB()
 		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
-		l.StartLoad("test.pcap", syncCapinfoApp{gwtest.D}, cb)
+		l.StartLoad("test.pcap", syncCapinfoRunner{}, cb)
 
 		select {
 		case <-cb.endCh:
@@ -167,7 +162,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &fakeCapinfoCmd{name: "capinfos-missing", startErr: errors.New("no capinfos")}
 		cb := newCapinfoTestCB()
 		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
-		l.StartLoad("test.pcap", syncCapinfoApp{gwtest.D}, cb)
+		l.StartLoad("test.pcap", syncCapinfoRunner{}, cb)
 
 		select {
 		case <-cb.endCh:
@@ -186,7 +181,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &pcap.Command{Cmd: exec.Command("sh", "-c", "echo 'capinfos error' >&2; exit 2")}
 		cb := newCapinfoTestCB()
 		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
-		l.StartLoad("bad.pcap", syncCapinfoApp{gwtest.D}, cb)
+		l.StartLoad("bad.pcap", syncCapinfoRunner{}, cb)
 
 		select {
 		case <-cb.endCh:

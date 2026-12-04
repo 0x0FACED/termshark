@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gcla/gowid"
 	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +30,7 @@ func TestTSharkOfflineLoad(t *testing.T) {
 	h := newTSharkTestLoader(t, Commands{Args: []string{"-n"}})
 
 	load := newTSharkCallbacks(t, PsmlCode)
-	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.LoadPcap(tsharkFixture, "", load)
 	h.pump(t, "unfiltered summaries", load.done, OpsChan)
 	require.False(t, h.LoadingAnything())
 	require.False(t, h.LoadWasCancelled())
@@ -48,7 +47,7 @@ func TestTSharkOfflineLoad(t *testing.T) {
 	// Sparse matches expose any mixup between the visible row and the original frame.
 	const filter = "frame.number == 2 || frame.number == 7"
 	load = newTSharkCallbacks(t, PsmlCode)
-	h.Reload(filter, load, nil)
+	h.Reload(filter, load)
 	h.pump(t, "filtered summaries", load.done, OpsChan)
 	require.False(t, h.LoadingAnything())
 	require.False(t, h.LoadWasCancelled())
@@ -80,7 +79,7 @@ func TestTSharkOfflineLoad(t *testing.T) {
 
 	// An open capture with no matching frames is distinct from a cleared loader.
 	load = newTSharkCallbacks(t, PsmlCode)
-	h.LoadPcap(tsharkFixture, "frame.number == 999", load, nil)
+	h.LoadPcap(tsharkFixture, "frame.number == 999", load)
 	h.pump(t, "EOF with no matching packets", load.done, OpsChan)
 	require.False(t, h.LoadingAnything())
 	require.False(t, h.LoadWasCancelled())
@@ -95,7 +94,7 @@ func TestTSharkDecodeAsMatchesPdmlAndBytes(t *testing.T) {
 	})
 
 	load := newTSharkCallbacks(t, PsmlCode)
-	h.LoadPcap(tsharkFixture, "telnet", load, nil)
+	h.LoadPcap(tsharkFixture, "telnet", load)
 	h.pump(t, "decode-as summaries", load.done, OpsChan)
 	require.Greater(t, h.NumLoaded(), 0)
 
@@ -132,7 +131,7 @@ func TestTSharkFrameIdentityWithCustomColumns(t *testing.T) {
 				PsmlArgs: []string{"-o", "gui.column.format:" + tt.format},
 			})
 			load := newTSharkCallbacks(t, PsmlCode)
-			h.LoadPcap(tsharkFixture, "frame.number == 2 || frame.number == 7", load, nil)
+			h.LoadPcap(tsharkFixture, "frame.number == 2 || frame.number == 7", load)
 			h.pump(t, "custom column summaries", load.done, OpsChan)
 			require.Equal(t, len(tt.rows), h.NumLoaded())
 			for row, want := range []int{2, 7} {
@@ -163,7 +162,7 @@ func TestTSharkCancelOfflineSummaries(t *testing.T) {
 	t.Cleanup(resume)
 
 	load := newTSharkCallbacks(t, PsmlCode)
-	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.LoadPcap(tsharkFixture, "", load)
 	h.pump(t, "TShark summary process startup", started, OpsChan)
 	require.True(t, h.LoadingAnything())
 	h.StopLoadPsmlAndIface(load)
@@ -234,7 +233,7 @@ func TestTSharkCancelOfflineDetails(t *testing.T) {
 		h.pump(t, "PDML command construction", building, nil)
 		const filter = "frame.number == 7"
 		load := newTSharkCallbacks(t, PsmlCode)
-		h.Reload(filter, load, nil)
+		h.Reload(filter, load)
 		resume()
 		h.requireCancelledDetails(t, details.done)
 		for _, cmd := range []*gatedStage2Command{pdml, pcap} {
@@ -261,7 +260,7 @@ func loadStage2Fixture(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
 	t.Helper()
 	h := newTSharkTestLoader(t, cmds)
 	load := newTSharkCallbacks(t, PsmlCode)
-	h.LoadPcap(tsharkFixture, "", load, nil)
+	h.LoadPcap(tsharkFixture, "", load)
 	h.pump(t, "summaries before stage 2", load.done, OpsChan)
 	require.False(t, h.LoadingAnything())
 	require.Equal(t, 18, h.NumLoaded())
@@ -390,9 +389,9 @@ func (c gatedPsmlCommand) Start() error {
 	return nil
 }
 
-type queuedTSharkRunner chan gowid.RunFunction
+type queuedTSharkRunner chan func()
 
-func (r queuedTSharkRunner) Run(fn gowid.RunFunction) {
+func (r queuedTSharkRunner) Run(fn func()) {
 	r <- fn
 }
 
@@ -415,7 +414,7 @@ func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
 
 	var workers sync.WaitGroup
 	oldWG, oldSummaryWG, oldOps := Goroutinewg, summary.Goroutinewg, OpsChan
-	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, make(chan gowid.RunFunction, 100)
+	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, make(chan func(), 100)
 	runner := make(queuedTSharkRunner)
 	h := &tsharkTestLoader{
 		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner)},
@@ -436,7 +435,7 @@ func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
 
 // Run queued main-loop work on the test goroutine. New operations may start
 // only when the previous stages' end callbacks and state updates have run.
-func (h *tsharkTestLoader) pump(t *testing.T, action string, done <-chan struct{}, ops <-chan gowid.RunFunction) {
+func (h *tsharkTestLoader) pump(t *testing.T, action string, done <-chan struct{}, ops <-chan func()) {
 	t.Helper()
 	timer := time.NewTimer(tsharkTestTimeout)
 	defer timer.Stop()
@@ -449,9 +448,9 @@ func (h *tsharkTestLoader) pump(t *testing.T, action string, done <-chan struct{
 		case <-done:
 			return
 		case fn := <-h.runner:
-			fn(nil)
+			fn()
 		case fn := <-readyOps:
-			fn(nil)
+			fn()
 		case <-timer.C:
 			t.Fatalf("timed out waiting for %s", action)
 		}
@@ -468,26 +467,26 @@ func newTSharkCallbacks(t *testing.T, code HandlerCode) tsharkCallbacks {
 	return tsharkCallbacks{t: t, code: code, done: make(chan struct{})}
 }
 
-func (c tsharkCallbacks) AfterEnd(code HandlerCode, _ gowid.IApp) {
+func (c tsharkCallbacks) AfterEnd(code HandlerCode) {
 	if code == c.code {
 		close(c.done)
 	}
 }
 
-func (c tsharkCallbacks) OnClear(_ HandlerCode, _ gowid.IApp) {
+func (c tsharkCallbacks) OnClear(_ HandlerCode) {
 	if c.code == NoneCode {
 		close(c.done)
 	}
 }
 
-func (c tsharkCallbacks) OnError(code HandlerCode, _ gowid.IApp, err error) {
+func (c tsharkCallbacks) OnError(code HandlerCode, err error) {
 	c.t.Errorf("pcap loader error (handler %v): %v", code, err)
 }
 
 func (h *tsharkTestLoader) startDetails(t *testing.T) tsharkCallbacks {
 	t.Helper()
 	details := newTSharkCallbacks(t, PdmlCode)
-	remaining := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, details, nil)
+	remaining := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, details)
 	require.Empty(t, remaining)
 	return details
 }

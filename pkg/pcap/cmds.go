@@ -14,8 +14,8 @@ import (
 
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/0x0FACED/termshark/v2/pkg/shark"
+	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/kballard/go-shellquote"
 )
 

@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
-	"github.com/gcla/gowid"
-	"github.com/gcla/gowid/gwtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -97,24 +95,21 @@ func (s *streamFaultCB) TrackPayloadPacket(pkt int) {
 	s.mu.Unlock()
 }
 func (s *streamFaultCB) AfterIndexEnd(success bool) { s.idxCh <- success }
-func (s *streamFaultCB) AfterEnd(code pcap.HandlerCode, _ gowid.IApp) {
+func (s *streamFaultCB) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.StreamCode != 0 {
 		close(s.endCh)
 	}
 }
-func (s *streamFaultCB) OnError(code pcap.HandlerCode, _ gowid.IApp, err error) {
+func (s *streamFaultCB) OnError(code pcap.HandlerCode, err error) {
 	s.mu.Lock()
 	s.errors = append(s.errors, err)
 	s.mu.Unlock()
 }
 
-type syncStreamApp struct {
-	gowid.IApp
-}
+type syncStreamRunner struct{}
 
-func (a syncStreamApp) Run(ev gowid.IAfterRenderEvent) error {
-	ev.RunThenRenderEvent(a)
-	return nil
+func (syncStreamRunner) Run(fn func()) {
+	fn()
 }
 
 func TestDecodeStreamXmlMalformedTerminates(t *testing.T) {
@@ -147,7 +142,7 @@ func TestStreamLoaderFaultHandling(t *testing.T) {
 	cb := newStreamFaultCB()
 
 	loader := NewLoader(fakeStreamCmds{stream: streamCmd, indexer: indexerCmd}, context.Background())
-	loader.StartLoad("test.pcap", "tcp", 0, syncStreamApp{gwtest.D}, cb)
+	loader.StartLoad("test.pcap", "tcp", 0, syncStreamRunner{}, cb)
 
 	select {
 	case ok := <-cb.idxCh:

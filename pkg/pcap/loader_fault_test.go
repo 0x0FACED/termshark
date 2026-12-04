@@ -15,23 +15,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gcla/gowid"
 	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
 
 const faultTestTimeout = 5 * time.Second
 
-type faultRunner chan gowid.RunFunction
+type faultRunner chan func()
 
-func (r faultRunner) Run(fn gowid.RunFunction) {
+func (r faultRunner) Run(fn func()) {
 	r <- fn
 }
 
 type faultLoader struct {
 	*PacketLoader
 	runner faultRunner
-	ops    chan gowid.RunFunction
+	ops    chan func()
 }
 
 func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
@@ -44,7 +43,7 @@ func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
 
 	var workers sync.WaitGroup
 	oldWG, oldSummaryWG, oldOps := Goroutinewg, summary.Goroutinewg, OpsChan
-	ops := make(chan gowid.RunFunction, 100)
+	ops := make(chan func(), 100)
 	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, ops
 	runner := make(faultRunner, 16)
 	h := &faultLoader{
@@ -65,7 +64,7 @@ func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
 	return h
 }
 
-func (h *faultLoader) pump(t *testing.T, action string, done <-chan struct{}, ops <-chan gowid.RunFunction) {
+func (h *faultLoader) pump(t *testing.T, action string, done <-chan struct{}, ops <-chan func()) {
 	t.Helper()
 	timer := time.NewTimer(faultTestTimeout)
 	defer timer.Stop()
@@ -78,9 +77,9 @@ func (h *faultLoader) pump(t *testing.T, action string, done <-chan struct{}, op
 		case <-done:
 			return
 		case fn := <-h.runner:
-			fn(nil)
+			fn()
 		case fn := <-readyOps:
-			fn(nil)
+			fn()
 		case <-timer.C:
 			t.Fatalf("timed out waiting for %s", action)
 		}
@@ -105,14 +104,14 @@ func newFaultCallbacks(target HandlerCode) *faultCallbacks {
 	}
 }
 
-func (c *faultCallbacks) OnError(code HandlerCode, _ gowid.IApp, err error) {
+func (c *faultCallbacks) OnError(code HandlerCode, err error) {
 	c.mu.Lock()
 	c.errors = append(c.errors, err)
 	c.events = append(c.events, "error")
 	c.mu.Unlock()
 }
 
-func (c *faultCallbacks) AfterEnd(code HandlerCode, _ gowid.IApp) {
+func (c *faultCallbacks) AfterEnd(code HandlerCode) {
 	if code == c.target {
 		c.mu.Lock()
 		c.events = append(c.events, "end")
@@ -121,7 +120,7 @@ func (c *faultCallbacks) AfterEnd(code HandlerCode, _ gowid.IApp) {
 	}
 }
 
-func (c *faultCallbacks) OnClear(_ HandlerCode, _ gowid.IApp) {
+func (c *faultCallbacks) OnClear(_ HandlerCode) {
 	if c.target == NoneCode {
 		c.doneOnce.Do(func() { close(c.done) })
 	}
@@ -146,14 +145,14 @@ func (c *faultCallbacks) Events() []string {
 // fakeCommand implements IBasicCommand, ITailCommand, and IPcapCommand while
 // recording process lifecycle invariants (Start, Kill, Wait, Close).
 type fakeCommand struct {
-	name          string
-	pid           int
-	stdoutReader  io.ReadCloser
-	stdoutPipeErr error
-	startErr      error
-	waitErr       error
-	stderrSummary []string
-	hangUntilKill bool
+	name              string
+	pid               int
+	stdoutReader      io.ReadCloser
+	stdoutPipeErr     error
+	startErr          error
+	waitErr           error
+	stderrSummary     []string
+	hangUntilKill     bool
 	closeStdoutOnKill bool
 
 	mu           sync.Mutex
@@ -342,7 +341,7 @@ func TestFaultEmptyPsml(t *testing.T) {
 	})
 
 	cb := newFaultCallbacks(PsmlCode)
-	h.LoadPcap("empty.pcap", "", cb, nil)
+	h.LoadPcap("empty.pcap", "", cb)
 	h.pump(t, "empty PSML load", cb.done, h.ops)
 
 	require.Empty(t, cb.Errors())
@@ -391,7 +390,7 @@ func TestFaultMalformedPsml(t *testing.T) {
 			})
 
 			cb := newFaultCallbacks(PsmlCode)
-			h.LoadPcap("bad.pcap", "", cb, nil)
+			h.LoadPcap("bad.pcap", "", cb)
 			h.pump(t, tt.name, cb.done, h.ops)
 
 			require.False(t, h.LoadingAnything())
@@ -417,7 +416,7 @@ func TestFaultTruncatedPsmlKillsAndWaitsProcesses(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("trunc.pcap", "", cb, nil)
+		h.LoadPcap("trunc.pcap", "", cb)
 		h.pump(t, "truncated PSML load", cb.done, h.ops)
 
 		require.NotEmpty(t, cb.Errors())
@@ -467,7 +466,7 @@ func TestFaultTruncatedPsmlKillsAndWaitsProcesses(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb, nil)
+		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
 		require.NoError(t, err)
 
 		h.pump(t, "live truncated PSML failure", cb.done, h.ops)
@@ -511,7 +510,7 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("missing.pcap", "", cb, nil)
+		h.LoadPcap("missing.pcap", "", cb)
 		h.pump(t, "psml start failure", cb.done, h.ops)
 
 		require.NotEmpty(t, cb.Errors())
@@ -532,7 +531,7 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("pipe.pcap", "", cb, nil)
+		h.LoadPcap("pipe.pcap", "", cb)
 		h.pump(t, "psml pipe failure", cb.done, h.ops)
 
 		require.NotEmpty(t, cb.Errors())
@@ -553,11 +552,11 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before stage2 start fail", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "pdml start failure", stage2CB.done, h.ops)
 
@@ -587,11 +586,11 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before pcap start fail", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "pcap start failure", stage2CB.done, h.ops)
 
@@ -620,7 +619,7 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb, nil)
+		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
 		require.NoError(t, err)
 
 		// Cancel PSML once OnError is observed from iface start failure.
@@ -645,7 +644,7 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("corrupt.pcap", "", cb, nil)
+		h.LoadPcap("corrupt.pcap", "", cb)
 		h.pump(t, "psml exit error", cb.done, h.ops)
 
 		require.NotEmpty(t, cb.Errors(), "expected non-zero PSML exit to report error")
@@ -665,11 +664,11 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before pdml exit fail", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "pdml empty exit error", stage2CB.done, h.ops)
 
@@ -694,11 +693,11 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before pcap exit fail", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "pcap empty exit error", stage2CB.done, h.ops)
 
@@ -725,11 +724,11 @@ func TestFaultTruncatedStage2Output(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before truncated pdml", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "truncated pdml", stage2CB.done, h.ops)
 
@@ -755,11 +754,11 @@ func TestFaultTruncatedStage2Output(t *testing.T) {
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
-		h.LoadPcap("test.pcap", "", psmlCB, nil)
+		h.LoadPcap("test.pcap", "", psmlCB)
 		h.pump(t, "psml before truncated pcap", psmlCB.done, h.ops)
 
 		stage2CB := newFaultCallbacks(PdmlCode)
-		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB, nil)
+		rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, stage2CB)
 		require.Empty(t, rem)
 		h.pump(t, "truncated pcap hexdump", stage2CB.done, h.ops)
 
@@ -810,7 +809,7 @@ func TestLiveFifoByteTrackingStopsTailCleanly(t *testing.T) {
 	})
 
 	cb := newFaultCallbacks(PsmlCode)
-	require.NoError(t, h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb, nil))
+	require.NoError(t, h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb))
 
 	h.pump(t, "live fifo completion", cb.done, h.ops)
 	require.Empty(t, cb.Errors())
@@ -902,4 +901,125 @@ func (c *liveTestPsmlCmd) Start() error {
 func (c *liveTestPsmlCmd) Wait() error {
 	<-c.done
 	return nil
+}
+
+type headlessSliceRecorder struct {
+	mu       sync.Mutex
+	events   []string
+	headers  int
+	errors   []error
+	psmlDone chan struct{}
+	pdmlDone chan struct{}
+	clearCh  chan struct{}
+}
+
+func newHeadlessSliceRecorder() *headlessSliceRecorder {
+	return &headlessSliceRecorder{
+		psmlDone: make(chan struct{}),
+		pdmlDone: make(chan struct{}),
+		clearCh:  make(chan struct{}),
+	}
+}
+
+func (r *headlessSliceRecorder) OnClear(HandlerCode) {
+	r.mu.Lock()
+	r.events = append(r.events, "clear")
+	r.mu.Unlock()
+	select {
+	case <-r.clearCh:
+	default:
+		if len(r.events) > 1 {
+			close(r.clearCh)
+		}
+	}
+}
+
+func (r *headlessSliceRecorder) OnNewSource(HandlerCode) {
+	r.mu.Lock()
+	r.events = append(r.events, "new-source")
+	r.mu.Unlock()
+}
+
+func (r *headlessSliceRecorder) BeforeBegin(code HandlerCode) {
+	r.mu.Lock()
+	r.events = append(r.events, "begin:"+codeName(code))
+	r.mu.Unlock()
+}
+
+func (r *headlessSliceRecorder) OnPsmlHeader(HandlerCode) {
+	r.mu.Lock()
+	r.headers++
+	r.mu.Unlock()
+}
+
+func (r *headlessSliceRecorder) AfterEnd(code HandlerCode) {
+	r.mu.Lock()
+	r.events = append(r.events, "end:"+codeName(code))
+	r.mu.Unlock()
+	switch code {
+	case PsmlCode:
+		close(r.psmlDone)
+	case PdmlCode:
+		close(r.pdmlDone)
+	}
+}
+
+func (r *headlessSliceRecorder) OnError(_ HandlerCode, err error) {
+	r.mu.Lock()
+	r.errors = append(r.errors, err)
+	r.mu.Unlock()
+}
+
+func codeName(code HandlerCode) string {
+	switch code {
+	case PsmlCode:
+		return "psml"
+	case PdmlCode:
+		return "pdml"
+	default:
+		return "other"
+	}
+}
+
+func TestHeadlessVerticalSliceWithoutUI(t *testing.T) {
+	psmlXML := `<psml>` +
+		`<structure><section>No.</section><section>Info</section></structure>` +
+		`<packet foreground="#112233" background="#aabbcc"><section>5</section><section>GET /</section></packet>` +
+		`</psml>`
+	pdmlXML := `<pdml><packet><proto name="frame"><field name="frame.number" show="5"/></proto></packet></pdml>`
+	hexOut := "0000  45 00 00 28  E..(\n\n"
+
+	h := newFaultLoader(t, &faultCommands{
+		psml: func(interface{}, string) IPcapCommand { return newStaticCommand("psml-slice", psmlXML) },
+		pdml: func(string, string) IPcapCommand { return newStaticCommand("pdml-slice", pdmlXML) },
+		pcap: func(string, string) IPcapCommand { return newStaticCommand("pcap-slice", hexOut) },
+	})
+
+	rec := newHeadlessSliceRecorder()
+	h.LoadPcap("sample.pcap", "http", rec)
+	h.pump(t, "headless psml", rec.psmlDone, h.ops)
+
+	require.Empty(t, rec.errors)
+	require.Equal(t, []string{"Info"}, h.PsmlHeaders())
+	num, summary, ok := h.PacketAtRow(0)
+	require.True(t, ok)
+	require.Equal(t, 5, num)
+	require.Equal(t, []string{"GET /"}, summary)
+	require.Equal(t, []PacketColors{{FG: "#112233", BG: "#aabbcc"}}, h.PsmlColors())
+
+	rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, rec)
+	require.Empty(t, rem)
+	h.pump(t, "headless pdml+bytes", rec.pdmlDone, h.ops)
+
+	ce, cached := h.CacheAt(0)
+	require.True(t, cached)
+	require.True(t, ce.Complete())
+	require.Len(t, ce.Pdml, 1)
+	require.Len(t, ce.Pcap, 1)
+	require.Equal(t, []byte{0x45, 0x00, 0x00, 0x28}, ce.Pcap[0])
+
+	h.ClearPcap(rec)
+	h.pump(t, "headless clear", rec.clearCh, h.ops)
+	require.True(t, h.Empty())
+	require.Equal(t, []string{"clear", "new-source", "begin:psml", "end:psml", "begin:pdml", "end:pdml", "clear"}, rec.events)
 }

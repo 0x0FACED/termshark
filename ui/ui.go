@@ -1047,7 +1047,10 @@ func (t *psmlTableRowWidget) At(lpos list.IWalkerPosition) gowid.IWidget {
 	// populated from the arriving psml.
 	if pos >= 0 && PacketColors && pos < len(t.colors) {
 		res = styled.New(res,
-			gowid.MakePaletteEntry(t.colors[pos].FG, t.colors[pos].BG),
+			gowid.MakePaletteEntry(
+				gowidPacketColor(t.colors[pos].FG),
+				gowidPacketColor(t.colors[pos].BG),
+			),
 		)
 	}
 
@@ -1547,7 +1550,8 @@ func reallyClear(app gowid.IApp) {
 		"Do you want to clear current capture?",
 		func(app gowid.IApp) {
 			Loader.ClearPcap(
-				pcap.HandlerList{
+				WrapGowidHandlers(
+					app,
 					SimpleErrors{},
 					MakePacketViewUpdater(),
 					MakeUpdateCurrentCaptureInTitle(),
@@ -1557,7 +1561,7 @@ func reallyClear(app gowid.IApp) {
 					ClearMarksHandler{},
 					ManageSearchData{},
 					CancelledMessage{},
-				},
+				),
 			)
 		},
 		app,
@@ -2530,7 +2534,7 @@ type iPsmlInfo interface {
 	PsmlData() [][]string
 	PsmlHeaders() []string
 	PsmlColors() []pcap.PacketColors
-	PsmlAverageLengths() []gwutil.IntOption
+	PsmlAverageLengths() []pcap.OptionalInt
 	PsmlMaxLengths() []int
 }
 
@@ -2948,7 +2952,8 @@ func (r copyModePalette) AlterWidget(w gowid.IWidget, app gowid.IApp) gowid.IWid
 func RequestLoadInterfaces(psrcs []pcap.IPacketSource, captureFilter string, displayFilter string, tmpfile string, app gowid.IApp) {
 	Loader.Renew()
 	Loader.LoadInterfaces(psrcs, captureFilter, displayFilter, tmpfile,
-		pcap.HandlerList{
+		WrapGowidHandlers(
+			app,
 			StartUIWhenThereArePackets{},
 			SimpleErrors{},
 			MakeSaveRecents("", displayFilter),
@@ -2961,8 +2966,7 @@ func RequestLoadInterfaces(psrcs []pcap.IPacketSource, captureFilter string, dis
 			ClearMarksHandler{},
 			ManageSearchData{},
 			CancelledMessage{},
-		},
-		app,
+		),
 	)
 }
 
@@ -2982,7 +2986,8 @@ func MaybeKeepThenRequestLoadPcap(pcapf string, displayFilter string, jump terms
 
 // Call from app goroutine context
 func RequestLoadPcap(pcapf string, displayFilter string, jump termshark.GlobalJumpPos, app gowid.IApp) {
-	handlers := pcap.HandlerList{
+	handlers := WrapGowidHandlers(
+		app,
 		SimpleErrors{},
 		MakeSaveRecents(pcapf, displayFilter),
 		MakePacketViewUpdater(),
@@ -2995,21 +3000,22 @@ func RequestLoadPcap(pcapf string, displayFilter string, jump termshark.GlobalJu
 		ClearMarksHandler{},
 		ManageSearchData{},
 		CancelledMessage{},
-	}
+	)
 
 	if _, err := os.Stat(pcapf); os.IsNotExist(err) {
-		pcap.HandleError(pcap.NoneCode, app, err, handlers)
+		pcap.HandleError(pcap.NoneCode, err, handlers)
 	} else {
 		// no auto-scroll when reading a file
 		AutoScroll = false
-		Loader.LoadPcap(pcapf, displayFilter, handlers, app)
+		Loader.LoadPcap(pcapf, displayFilter, handlers)
 	}
 }
 
 //======================================================================
 
 func RequestNewFilter(displayFilter string, app gowid.IApp) {
-	handlers := pcap.HandlerList{
+	handlers := WrapGowidHandlers(
+		app,
 		SimpleErrors{},
 		MakeSaveRecents("", displayFilter),
 		MakePacketViewUpdater(),
@@ -3023,17 +3029,18 @@ func RequestNewFilter(displayFilter string, app gowid.IApp) {
 		// want to be told again after applying the filter that the load
 		// was cancelled
 		//MakeCancelledMessage(),
-	}
+	)
 
 	if Loader.DisplayFilter() == displayFilter {
 		log.Infof("No operation - same filter applied ('%s').", displayFilter)
 	} else {
-		Loader.Reload(displayFilter, handlers, app)
+		Loader.Reload(displayFilter, handlers)
 	}
 }
 
 func RequestReload(app gowid.IApp) {
-	handlers := pcap.HandlerList{
+	handlers := WrapGowidHandlers(
+		app,
 		SimpleErrors{},
 		MakePacketViewUpdater(),
 		MakeUpdateCurrentCaptureInTitle(),
@@ -3046,9 +3053,9 @@ func RequestReload(app gowid.IApp) {
 		// want to be told again after applying the filter that the load
 		// was cancelled
 		//MakeCancelledMessage(),
-	}
+	)
 
-	Loader.Reload(Loader.DisplayFilter(), handlers, app)
+	Loader.Reload(Loader.DisplayFilter(), handlers)
 }
 
 //======================================================================

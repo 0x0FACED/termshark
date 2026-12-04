@@ -50,11 +50,11 @@ func (t *convsParseHandler) AfterDataEnd(success bool) {
 	}
 }
 
-func (t *convsParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
+func (t *convsParseHandler) BeforeBegin(code pcap.HandlerCode) {
 	if code&pcap.ConvCode == 0 {
 		return
 	}
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
+	t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		OpenPleaseWait(appView, t.app)
 	}))
 
@@ -66,7 +66,7 @@ func (t *convsParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
 		for {
 			select {
 			case <-t.tick.C:
-				app.Run(gowid.RunFunction(func(app gowid.IApp) {
+				t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 					pleaseWaitSpinner.Update()
 				}))
 			case <-t.stop:
@@ -76,7 +76,7 @@ func (t *convsParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
 	}, Goroutinewg)
 }
 
-func (t *convsParseHandler) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
+func (t *convsParseHandler) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.ConvCode == 0 {
 		return
 	}

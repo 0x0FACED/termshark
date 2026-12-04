@@ -15,18 +15,13 @@ import (
 
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/summary"
-	"github.com/gcla/gowid"
-	"github.com/gcla/gowid/gwtest"
 	"github.com/stretchr/testify/require"
 )
 
-type syncConvsApp struct {
-	gowid.IApp
-}
+type syncConvsRunner struct{}
 
-func (a syncConvsApp) Run(ev gowid.IAfterRenderEvent) error {
-	ev.RunThenRenderEvent(a)
-	return nil
+func (syncConvsRunner) Run(fn func()) {
+	fn()
 }
 
 type fakeConvsCmd struct {
@@ -122,13 +117,13 @@ func (c *convsTestCB) AfterDataEnd(ok bool) {
 	c.mu.Unlock()
 }
 
-func (c *convsTestCB) AfterEnd(code pcap.HandlerCode, _ gowid.IApp) {
+func (c *convsTestCB) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.ConvCode != 0 {
 		close(c.endCh)
 	}
 }
 
-func (c *convsTestCB) OnError(_ pcap.HandlerCode, _ gowid.IApp, err error) {
+func (c *convsTestCB) OnError(_ pcap.HandlerCode, err error) {
 	c.mu.Lock()
 	c.errors = append(c.errors, err)
 	c.mu.Unlock()
@@ -147,7 +142,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &fakeConvsCmd{name: "convs-ok", pid: 21, out: "TCP Conversations\n"}
 		cb := newConvsTestCB()
 		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
-		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsApp{gwtest.D}, cb)
+		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
 		case <-cb.endCh:
@@ -169,7 +164,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &fakeConvsCmd{name: "convs-missing", startErr: errors.New("no tshark")}
 		cb := newConvsTestCB()
 		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
-		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsApp{gwtest.D}, cb)
+		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
 		case <-cb.endCh:
@@ -188,7 +183,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		cmd := &pcap.Command{Cmd: exec.Command("sh", "-c", "echo 'conv failed' >&2; exit 2")}
 		cb := newConvsTestCB()
 		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
-		l.StartLoad("bad.pcap", []string{"tcp"}, "", false, false, syncConvsApp{gwtest.D}, cb)
+		l.StartLoad("bad.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
 		case <-cb.endCh:

@@ -886,7 +886,7 @@ func cmain() int {
 
 	// This is a global. The type supports swapping out the real loader by embedding it via
 	// pointer, but I assume this only happens in the main goroutine.
-	ui.Loader = &pcap.PacketLoader{ParentLoader: pcap.NewPcapLoader(pcap.PcapCmds, &pcap.Runner{app}, pcap.PcapOpts)}
+	ui.Loader = &pcap.PacketLoader{ParentLoader: pcap.NewPcapLoader(pcap.PcapCmds, ui.GowidRunner{App: app}, pcap.PcapOpts)}
 
 	// Populate the filter widget initially - runs asynchronously
 	go ui.FilterWidget.UpdateCompletions(app)
@@ -1034,7 +1034,7 @@ Loop:
 		var inactivityChan <-chan time.Time
 		var checkPcapCacheChan <-chan time.Time
 		var tcellEvents <-chan tcell.Event
-		var opsChan <-chan gowid.RunFunction
+		var opsChan <-chan func()
 		var afterRenderEvents <-chan gowid.IAfterRenderEvent
 		// For setting struct views empty. This isn't done as soon as a load is initiated because
 		// in the case we are loading from an interface and following new packets, we get an ugly
@@ -1258,7 +1258,7 @@ Loop:
 			}()
 
 		case fn := <-opsChan:
-			app.Run(fn)
+			app.Run(gowid.RunFunction(func(gowid.IApp) { fn() }))
 
 		case <-ui.QuitRequestedChan:
 			ui.QuitRequested = true
@@ -1332,7 +1332,7 @@ Loop:
 
 		case <-ui.CacheRequestsChan:
 			ui.CacheRequests = pcap.ProcessPdmlRequests(ui.CacheRequests,
-				ui.Loader.ParentLoader, ui.Loader.PdmlLoader, ui.SetStructWidgets{ui.Loader}, app)
+				ui.Loader.ParentLoader, ui.Loader.PdmlLoader, ui.WrapGowidHandlers(app, ui.SetStructWidgets{ui.Loader}))
 
 		case <-tickChan:
 			// We already know that we are LoadingPdml|LoadingPsml

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Decoupled packet and analysis loaders (`pkg/pcap`, `pkg/capinfo`, `pkg/convs`, `pkg/streams`) from Gowid/tcell UI types via UI-free runner/handler interfaces and `OptionalInt`/`PacketColors`/`CommandError`, while preserving the existing TUI via `ui/loaderadapter.go`.
+
 ### Fixed
 
 - Recognized TShark 4.x `INVALID_FILTER` exit code `4` in the display filter validator, fixed the `Kill`/`Validate` data race, and handled CLI startup validation failures without hanging.

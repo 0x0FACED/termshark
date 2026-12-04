@@ -28,8 +28,8 @@ type updateCurrentCaptureInTitle struct {
 	Ld *pcap.PacketLoader
 }
 
-var _ pcap.IBeforeBegin = updateCurrentCaptureInTitle{}
-var _ pcap.IClear = updateCurrentCaptureInTitle{}
+var _ IGowidBeforeBegin = updateCurrentCaptureInTitle{}
+var _ IGowidClear = updateCurrentCaptureInTitle{}
 
 func MakeUpdateCurrentCaptureInTitle() updateCurrentCaptureInTitle {
 	return updateCurrentCaptureInTitle{
@@ -58,10 +58,10 @@ type updatePacketViews struct {
 	Ld *pcap.PacketLoader
 }
 
-var _ pcap.IOnError = updatePacketViews{}
-var _ pcap.IClear = updatePacketViews{}
-var _ pcap.IBeforeBegin = updatePacketViews{}
-var _ pcap.IAfterEnd = updatePacketViews{}
+var _ IGowidOnError = updatePacketViews{}
+var _ IGowidClear = updatePacketViews{}
+var _ IGowidBeforeBegin = updatePacketViews{}
+var _ IGowidAfterEnd = updatePacketViews{}
 
 func MakePacketViewUpdater() updatePacketViews {
 	res := updatePacketViews{}
@@ -112,6 +112,9 @@ func (t updatePacketViews) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
 }
 
 func formatLoaderError(err error) string {
+	if detail, ok := err.(interface{ FormatDetail() string }); ok {
+		return detail.FormatDetail()
+	}
 	if kverr, ok := err.(gowid.KeyValueError); ok {
 		return termshark.KeyValueErrorString(kverr)
 	}
@@ -141,7 +144,7 @@ func (t updatePacketViews) OnError(code pcap.HandlerCode, app gowid.IApp, err er
 
 type SimpleErrors struct{}
 
-var _ pcap.IOnError = SimpleErrors{}
+var _ IGowidOnError = SimpleErrors{}
 
 func (t SimpleErrors) OnError(code pcap.HandlerCode, app gowid.IApp, err error) {
 	if code&pcap.NoneCode == 0 {
@@ -164,7 +167,7 @@ type SaveRecents struct {
 	Filter string
 }
 
-var _ pcap.IBeforeBegin = SaveRecents{}
+var _ IGowidBeforeBegin = SaveRecents{}
 
 func MakeSaveRecents(pcap string, filter string) SaveRecents {
 	return SaveRecents{
@@ -191,7 +194,7 @@ func (t SaveRecents) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
 
 type CancelledMessage struct{}
 
-var _ pcap.IAfterEnd = CancelledMessage{}
+var _ IGowidAfterEnd = CancelledMessage{}
 
 func (t CancelledMessage) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
 	if code&pcap.PsmlCode == 0 {
@@ -211,7 +214,7 @@ func (t CancelledMessage) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
 
 type StartUIWhenThereArePackets struct{}
 
-var _ pcap.IPsmlHeader = StartUIWhenThereArePackets{}
+var _ IGowidPsmlHeader = StartUIWhenThereArePackets{}
 
 func (t StartUIWhenThereArePackets) OnPsmlHeader(code pcap.HandlerCode, app gowid.IApp) {
 	StartUIOnce.Do(func() {
@@ -223,7 +226,7 @@ func (t StartUIWhenThereArePackets) OnPsmlHeader(code pcap.HandlerCode, app gowi
 
 type ClearWormholeState struct{}
 
-var _ pcap.INewSource = ClearWormholeState{}
+var _ IGowidNewSource = ClearWormholeState{}
 
 func (t ClearWormholeState) OnNewSource(code pcap.HandlerCode, app gowid.IApp) {
 	if CurrentWormholeWidget != nil {
@@ -236,8 +239,8 @@ func (t ClearWormholeState) OnNewSource(code pcap.HandlerCode, app gowid.IApp) {
 
 type ClearMarksHandler struct{}
 
-var _ pcap.IClear = ClearMarksHandler{}
-var _ pcap.INewSource = ClearMarksHandler{}
+var _ IGowidClear = ClearMarksHandler{}
+var _ IGowidNewSource = ClearMarksHandler{}
 
 func clearMarks() {
 	for k := range marksMap {
@@ -264,8 +267,8 @@ func clearSearchData(app gowid.IApp) {
 
 type ManageSearchData struct{}
 
-var _ pcap.INewSource = ManageSearchData{}
-var _ pcap.IClear = ManageSearchData{}
+var _ IGowidNewSource = ManageSearchData{}
+var _ IGowidClear = ManageSearchData{}
 
 // Make sure that existing stream widgets are discarded if the user loads a new pcap.
 func (t ManageSearchData) OnNewSource(c pcap.HandlerCode, app gowid.IApp) {
@@ -282,7 +285,7 @@ type checkGlobalJumpAfterPsml struct {
 	Jump termshark.GlobalJumpPos
 }
 
-var _ pcap.IAfterEnd = checkGlobalJumpAfterPsml{}
+var _ IGowidAfterEnd = checkGlobalJumpAfterPsml{}
 
 func MakeCheckGlobalJumpAfterPsml(jmp termshark.GlobalJumpPos) checkGlobalJumpAfterPsml {
 	return checkGlobalJumpAfterPsml{
@@ -324,10 +327,9 @@ type SetStructWidgets struct {
 	Ld *pcap.PacketLoader
 }
 
-var _ pcap.IOnError = SetStructWidgets{}
-
-var _ pcap.IBeforeBegin = SetStructWidgets{}
-var _ pcap.IAfterEnd = SetStructWidgets{}
+var _ IGowidOnError = SetStructWidgets{}
+var _ IGowidBeforeBegin = SetStructWidgets{}
+var _ IGowidAfterEnd = SetStructWidgets{}
 
 func (s SetStructWidgets) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
 	if code&pcap.PdmlCode == 0 {

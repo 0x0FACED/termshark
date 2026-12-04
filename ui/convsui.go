@@ -127,7 +127,7 @@ func init() {
 
 type ManageConvsCache struct{}
 
-var _ pcap.INewSource = ManageConvsCache{}
+var _ IGowidNewSource = ManageConvsCache{}
 
 // Make sure that existing data is discarded if the user loads a new pcap.
 func (t ManageConvsCache) OnNewSource(pcap.HandlerCode, gowid.IApp) {
@@ -562,7 +562,7 @@ func (w *ConvsUiWidget) Render(size gowid.IRenderSize, focus gowid.Selector, app
 			filter,
 			w.AbsoluteTime(),
 			w.ResolveNames(),
-			app,
+			GowidRunner{App: app},
 			&handler,
 		)
 

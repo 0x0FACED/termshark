@@ -34,11 +34,13 @@ func startCapinfo(app gowid.IApp) {
 	if err != nil || CapinfoTime.Before(fi.ModTime()) {
 		CapinfoLoader = capinfo.NewLoader(capinfo.MakeCommands(), Loader.Context())
 
-		handler := capinfoParseHandler{}
+		handler := capinfoParseHandler{
+			app: app,
+		}
 
 		CapinfoLoader.StartLoad(
 			Loader.PcapPdml,
-			app,
+			GowidRunner{App: app},
 			&handler,
 		)
 	} else {
@@ -49,6 +51,7 @@ func startCapinfo(app gowid.IApp) {
 //======================================================================
 
 type capinfoParseHandler struct {
+	app              gowid.IApp
 	tick             *time.Ticker // for updating the spinner
 	stop             chan struct{}
 	pleaseWaitClosed bool
@@ -71,11 +74,11 @@ func (t *capinfoParseHandler) OnCapinfoData(data string) {
 func (t *capinfoParseHandler) AfterCapinfoEnd(success bool) {
 }
 
-func (t *capinfoParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp) {
+func (t *capinfoParseHandler) BeforeBegin(code pcap.HandlerCode) {
 	if code&pcap.CapinfoCode == 0 {
 		return
 	}
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
+	t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		OpenPleaseWait(appView, app)
 	}))
 
@@ -87,7 +90,7 @@ func (t *capinfoParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp)
 		for {
 			select {
 			case <-t.tick.C:
-				app.Run(gowid.RunFunction(func(app gowid.IApp) {
+				t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 					pleaseWaitSpinner.Update()
 				}))
 			case <-t.stop:
@@ -97,11 +100,11 @@ func (t *capinfoParseHandler) BeforeBegin(code pcap.HandlerCode, app gowid.IApp)
 	}, Goroutinewg)
 }
 
-func (t *capinfoParseHandler) AfterEnd(code pcap.HandlerCode, app gowid.IApp) {
+func (t *capinfoParseHandler) AfterEnd(code pcap.HandlerCode) {
 	if code&pcap.CapinfoCode == 0 {
 		return
 	}
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
+	t.app.Run(gowid.RunFunction(func(app gowid.IApp) {
 		if !t.pleaseWaitClosed {
 			t.pleaseWaitClosed = true
 			ClosePleaseWait(app)
@@ -122,8 +125,8 @@ func clearCapinfoState() {
 
 type ManageCapinfoCache struct{}
 
-var _ pcap.INewSource = ManageCapinfoCache{}
-var _ pcap.IClear = ManageCapinfoCache{}
+var _ IGowidNewSource = ManageCapinfoCache{}
+var _ IGowidClear = ManageCapinfoCache{}
 
 // Make sure that existing stream widgets are discarded if the user loads a new pcap.
 func (t ManageCapinfoCache) OnNewSource(pcap.HandlerCode, gowid.IApp) {

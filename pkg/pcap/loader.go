@@ -19,8 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/gcla/gowid"
-	"github.com/gcla/gowid/gwutil"
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/format"
 	lru "github.com/hashicorp/golang-lru"
@@ -33,10 +31,10 @@ import (
 var PcapCmds ILoaderCmds
 var PcapOpts Options
 
-var OpsChan chan gowid.RunFunction
+var OpsChan chan func()
 
 func init() {
-	OpsChan = make(chan gowid.RunFunction, 100)
+	OpsChan = make(chan func(), 100)
 }
 
 //======================================================================
@@ -96,12 +94,35 @@ type IBasicCommand interface {
 	StderrSummary() []string
 }
 
-func MakeUsefulError(cmd IBasicCommand, err error) gowid.KeyValueError {
-	return gowid.WithKVs(termshark.BadCommand, map[string]interface{}{
-		"command": cmd.String(),
-		"error":   err,
-		"stderr":  strings.Join(cmd.StderrSummary(), "\n"),
-	})
+type CommandError struct {
+	Command string
+	Err     error
+	Stderr  string
+}
+
+func (e CommandError) Error() string {
+	return fmt.Sprintf("Error running command %s (%v): %s", e.Command, e.Err, e.Stderr)
+}
+
+func (e CommandError) Unwrap() error {
+	return e.Err
+}
+
+func (e CommandError) Is(target error) bool {
+	return target == termshark.BadCommand
+}
+
+func (e CommandError) FormatDetail() string {
+	return fmt.Sprintf("%v\n\ncommand: %v\n\nerror: %v\n\nstderr: %v",
+		termshark.BadCommand, e.Command, e.Err, e.Stderr)
+}
+
+func MakeUsefulError(cmd IBasicCommand, err error) CommandError {
+	return CommandError{
+		Command: cmd.String(),
+		Err:     err,
+		Stderr:  strings.Join(cmd.StderrSummary(), "\n"),
+	}
 }
 
 type ITailCommand interface {
@@ -165,6 +186,17 @@ type ParentLoader struct {
 	opt    Options // held only to pass to the PDML and PSML loaders when renewed
 }
 
+type optInt64 struct {
+	val   int64
+	valid bool
+}
+
+func (o optInt64) isNone() bool { return !o.valid }
+func (o optInt64) value() int64 { return o.val }
+func someInt64(v int64) optInt64 {
+	return optInt64{val: v, valid: true}
+}
+
 type InterfaceLoader struct {
 	state LoaderState
 
@@ -177,8 +209,8 @@ type InterfaceLoader struct {
 	// set by the iface procedure when it has finished e.g. the pipe to the fifo has finished, the
 	// iface process has been killed, etc. This tells the psml-reading procedure when it should stop i.e.
 	// when this many bytes have passed through.
-	totalFifoBytesWritten gwutil.Int64Option
-	totalFifoBytesRead    gwutil.Int64Option
+	totalFifoBytesWritten optInt64
+	totalFifoBytesRead    optInt64
 	fifoError             error
 }
 
@@ -247,8 +279,8 @@ type PdmlLoader struct {
 }
 
 type PacketColors struct {
-	FG gowid.IColor
-	BG gowid.IColor
+	FG string
+	BG string
 }
 
 type Options struct {
@@ -258,7 +290,7 @@ type Options struct {
 
 type iLoaderEnv interface {
 	Commands() ILoaderCmds
-	MainRun(fn gowid.RunFunction)
+	MainRun(fn func())
 	Context() context.Context
 }
 
@@ -273,20 +305,9 @@ type iPsmlLoaderEnv interface {
 	PacketSources() []IPacketSource
 }
 
-// IMainRunner is implemented by a type that runs a closure on termshark's main loop
-// (via gowid's App.Run)
+// IMainRunner schedules callbacks on the frontend's main loop.
 type IMainRunner interface {
-	Run(fn gowid.RunFunction)
-}
-
-type Runner struct {
-	gowid.IApp
-}
-
-var _ IMainRunner = (*Runner)(nil)
-
-func (a *Runner) Run(fn gowid.RunFunction) {
-	a.IApp.Run(fn)
+	Run(fn func())
 }
 
 //======================================================================
@@ -415,7 +436,7 @@ func (p *ParentLoader) Context() context.Context {
 	return p.mainCtx
 }
 
-func (p *ParentLoader) MainRun(fn gowid.RunFunction) {
+func (p *ParentLoader) MainRun(fn func()) {
 	p.runner.Run(fn)
 }
 
@@ -442,12 +463,12 @@ func (c *ParentLoader) StopLoadPsmlAndIface(cb interface{}) {
 
 //======================================================================
 
-func (c *PacketLoader) Reload(filter string, cb interface{}, app gowid.IApp) {
+func (c *PacketLoader) Reload(filter string, cb interface{}) {
 	c.stopTail()
 	c.stopLoadPsml()
 	c.stopLoadPdml()
 
-	OpsChan <- gowid.RunFunction(func(app gowid.IApp) {
+	OpsChan <- func() {
 		c.RenewPsmlLoader()
 		c.RenewPdmlLoader()
 
@@ -455,17 +476,17 @@ func (c *PacketLoader) Reload(filter string, cb interface{}, app gowid.IApp) {
 		// restart. It's not really a new source, so called the new source
 		// handler is an untidy way of updating the current capture in the
 		// title bar again
-		handleClear(NoneCode, app, cb)
+		handleClear(NoneCode, cb)
 
 		c.displayFilter = filter
 
 		log.Infof("Applying display filter '%s'", filter)
 
-		c.loadPsmlSync(c.InterfaceLoader, c, cb, app)
-	})
+		c.loadPsmlSync(c.InterfaceLoader, c, cb)
+	}
 }
 
-func (c *PacketLoader) LoadPcap(pcap string, displayFilter string, cb interface{}, app gowid.IApp) {
+func (c *PacketLoader) LoadPcap(pcap string, displayFilter string, cb interface{}) {
 	log.Infof("Requested pcap file load for '%v'", pcap)
 
 	curDisplayFilter := displayFilter
@@ -474,7 +495,7 @@ func (c *PacketLoader) LoadPcap(pcap string, displayFilter string, cb interface{
 
 	if c.Pcap() == pcap && c.DisplayFilter() == curDisplayFilter {
 		log.Infof("No operation - same pcap and filter.")
-		HandleError(NoneCode, app, fmt.Errorf("Same pcap and filter - nothing to do."), cb)
+		HandleError(NoneCode, fmt.Errorf("Same pcap and filter - nothing to do."), cb)
 	} else {
 
 		c.stopTail()
@@ -482,11 +503,11 @@ func (c *PacketLoader) LoadPcap(pcap string, displayFilter string, cb interface{
 		c.stopLoadPdml()
 		c.stopLoadIface()
 
-		OpsChan <- gowid.RunFunction(func(app gowid.IApp) {
+		OpsChan <- func() {
 			c.Renew()
 
 			// This will enable the operation when clear completes
-			handleClear(NoneCode, app, cb)
+			handleClear(NoneCode, cb)
 
 			c.psrcs = []IPacketSource{FileSource{Filename: pcap}}
 			c.ifaceFile = ""
@@ -497,11 +518,11 @@ func (c *PacketLoader) LoadPcap(pcap string, displayFilter string, cb interface{
 			c.displayFilter = displayFilter
 
 			// call from main goroutine - when new filename is established
-			handleNewSource(NoneCode, app, cb)
+			handleNewSource(NoneCode, cb)
 
 			log.Infof("Starting new pcap file load '%s'", pcap)
-			c.loadPsmlSync(nil, c.ParentLoader, cb, app)
-		})
+			c.loadPsmlSync(nil, c.ParentLoader, cb)
+		}
 	}
 }
 
@@ -535,13 +556,13 @@ func (c *PacketLoader) ClearPcap(cb interface{}) {
 	c.stopLoadPdml()
 
 	// When stop is done, launch the clear and restart
-	OpsChan <- gowid.RunFunction(func(app gowid.IApp) {
+	OpsChan <- func() {
 		// Don't CloseMain - that will stop the interface process too
 		c.loadWasCancelled = false
 		c.RenewPsmlLoader()
 		c.RenewPdmlLoader()
 
-		handleClear(NoneCode, app, cb)
+		handleClear(NoneCode, cb)
 
 		if !startIfaceAgain {
 			c.psrcs = c.psrcs[:0]
@@ -553,23 +574,23 @@ func (c *PacketLoader) ClearPcap(cb interface{}) {
 		} else {
 			c.RenewIfaceLoader()
 
-			if err := c.loadInterfaces(c.psrcs, c.CaptureFilter(), c.DisplayFilter(), c.InterfaceFile(), cb, app); err != nil {
-				HandleError(NoneCode, app, err, cb)
+			if err := c.loadInterfaces(c.psrcs, c.CaptureFilter(), c.DisplayFilter(), c.InterfaceFile(), cb); err != nil {
+				HandleError(NoneCode, err, cb)
 			}
 		}
-	})
+	}
 }
 
 // Always called from app goroutine context - so don't need to protect for race on cancelfn
 // Assumes gstate is ready
 // iface can be a number, or a fifo, or a pipe...
-func (c *PacketLoader) LoadInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}, app gowid.IApp) error {
+func (c *PacketLoader) LoadInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}) error {
 	c.RenewIfaceLoader()
 
-	return c.loadInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb, app)
+	return c.loadInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb)
 }
 
-func (c *ParentLoader) loadPsmlForInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}, app gowid.IApp) error {
+func (c *ParentLoader) loadPsmlForInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}) error {
 	// It's a temporary unique file, and no processes are started yet, so either
 	// (a) it doesn't exist, OR
 	// (b) it does exist in which case this load is a result of a restart.
@@ -590,24 +611,24 @@ func (c *ParentLoader) loadPsmlForInterfaces(psrcs []IPacketSource, captureFilte
 	c.displayFilter = displayFilter
 	c.captureFilter = captureFilter
 
-	handleNewSource(NoneCode, app, cb)
+	handleNewSource(NoneCode, cb)
 
 	log.Infof("Starting new interface/fifo load '%v'", SourcesString(psrcs))
-	c.PsmlLoader.loadPsmlSync(c.InterfaceLoader, c, cb, app)
+	c.PsmlLoader.loadPsmlSync(c.InterfaceLoader, c, cb)
 
 	return nil
 }
 
 // intended for internal use
-func (c *ParentLoader) loadInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}, app gowid.IApp) error {
+func (c *ParentLoader) loadInterfaces(psrcs []IPacketSource, captureFilter string, displayFilter string, tmpfile string, cb interface{}) error {
 
-	if err := c.loadPsmlForInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb, app); err != nil {
+	if err := c.loadPsmlForInterfaces(psrcs, captureFilter, displayFilter, tmpfile, cb); err != nil {
 		return err
 	}
 
 	// Deliberately use only HandleEnd handler once, in the PSML load - when it finishes,
 	// we'll reenable ops
-	c.InterfaceLoader.loadIfacesSync(c, cb, app)
+	c.InterfaceLoader.loadIfacesSync(c, cb)
 
 	return nil
 }
@@ -689,17 +710,16 @@ type tailReadTracker struct {
 	loader     *InterfaceLoader
 	tail       iTailCommand
 	callback   interface{}
-	app        gowid.IApp
 }
 
 func (r *tailReadTracker) Read(p []byte) (int, error) {
 	n, err := r.tailReader.Read(p)
 
 	r.loader.Lock()
-	if r.loader.totalFifoBytesRead.IsNone() {
-		r.loader.totalFifoBytesRead = gwutil.SomeInt64(int64(n))
+	if r.loader.totalFifoBytesRead.isNone() {
+		r.loader.totalFifoBytesRead = someInt64(int64(n))
 	} else {
-		r.loader.totalFifoBytesRead = gwutil.SomeInt64(int64(n) + r.loader.totalFifoBytesRead.Val())
+		r.loader.totalFifoBytesRead = someInt64(int64(n) + r.loader.totalFifoBytesRead.value())
 	}
 	// err == ErrClosed if the pipe (tailReader) that is wrapped in this tracker is closed.
 	// This can happen because this call to Read() and the deferred closepipe() function run
@@ -709,7 +729,7 @@ func (r *tailReadTracker) Read(p []byte) (int, error) {
 	}
 	r.loader.Unlock()
 
-	r.loader.checkAllBytesRead(r.tail, r.callback, r.app)
+	r.loader.checkAllBytesRead(r.tail, r.callback)
 
 	return n, err
 }
@@ -740,7 +760,7 @@ type iPdmlLoaderEnv interface {
 	filteredFrameRange(row, packetsPerLoad int) (first, end, limit int)
 }
 
-func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb interface{}, app gowid.IApp) {
+func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb interface{}) {
 
 	stage2Ctx, cancel := context.WithCancel(ps.Context())
 	c.stage2CancelFn = cancel
@@ -774,22 +794,22 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 
 	termshark.TrackedGo(func() {
 
-		ps.MainRun(gowid.RunFunction(func(app gowid.IApp) {
-			HandleBegin(PdmlCode, app, cb)
-		}))
+		ps.MainRun(func() {
+			HandleBegin(PdmlCode, cb)
+		})
 
 		defer func(p *PdmlLoader) {
 			// Wait for the readers and the monitor before accepting another load.
 			p.stage2Wg.Wait()
-			ps.MainRun(gowid.RunFunction(func(app gowid.IApp) {
+			ps.MainRun(func() {
 				cancel()
 				close(p.Stage2FinishedChan)
-				HandleEnd(PdmlCode, app, cb)
+				HandleEnd(PdmlCode, cb)
 
 				p.state = NotLoading
 				p.rowCurrentlyLoading = -1
 				p.stage2CancelFn = nil
-			}))
+			})
 		}(c)
 
 		// Set these before starting the pcap and pdml process goroutines so that
@@ -919,7 +939,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 
 			pdmlOut, err := pdmlCmd.StdoutReader()
 			if err != nil {
-				HandleError(PdmlCode, app, err, cb)
+				HandleError(PdmlCode, err, cb)
 				return
 			}
 			defer pdmlOut.Close()
@@ -930,7 +950,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			err = pdmlCmd.Start()
 			if err != nil {
 				err = fmt.Errorf("Error starting PDML process %v: %v", pdmlCmd, err)
-				HandleError(PdmlCode, app, err, cb)
+				HandleError(PdmlCode, err, cb)
 				return
 			}
 
@@ -952,7 +972,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 						err = fmt.Errorf("Could not read PDML data: %v", err)
 						issuedKill = true
 						pdmlCancelFn()
-						HandleError(PdmlCode, app, err, cb)
+						HandleError(PdmlCode, err, cb)
 					}
 					if err == io.EOF {
 						readAllRequiredPdml = true
@@ -969,7 +989,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 								err = fmt.Errorf("Could not decode PDML data: %v", err)
 								issuedKill = true
 								pdmlCancelFn()
-								HandleError(PdmlCode, app, err, cb)
+								HandleError(PdmlCode, err, cb)
 							}
 							break Loop
 						}
@@ -998,10 +1018,10 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			close(pdmlExited)
 			if waitErr != nil && !issuedKill && pdmlCtx.Err() == nil && stage2Ctx.Err() == nil {
 				readAllRequiredPdml = false
-				HandleError(PdmlCode, app, MakeUsefulError(pdmlCmd, waitErr), cb)
+				HandleError(PdmlCode, MakeUsefulError(pdmlCmd, waitErr), cb)
 			}
 
-			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
+			ps.MainRun(func() {
 				// never evict row 0
 				ps.PacketCacheFn().Get(0)
 				if c.highestCachedRow != -1 {
@@ -1021,7 +1041,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 				if row > c.highestCachedRow {
 					c.highestCachedRow = row
 				}
-			}))
+			})
 		}, &c.stage2Wg, Goroutinewg)
 
 		//======================================================================
@@ -1042,7 +1062,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 
 			pcapOut, err := pcapCmd.StdoutReader()
 			if err != nil {
-				HandleError(PdmlCode, app, err, cb)
+				HandleError(PdmlCode, err, cb)
 				return
 			}
 			defer pcapOut.Close()
@@ -1054,7 +1074,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			if err != nil {
 				// e.g. on the pi
 				err = fmt.Errorf("Error starting PCAP process %v: %v", pcapCmd, err)
-				HandleError(PdmlCode, app, err, cb)
+				HandleError(PdmlCode, err, cb)
 				return
 			}
 
@@ -1079,7 +1099,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 						sawEOF = true
 					} else if !issuedKill && unexpectedPcapError(err) {
 						err = fmt.Errorf("Could not read PCAP packet: %v", err)
-						HandleError(PdmlCode, app, err, cb)
+						HandleError(PdmlCode, err, cb)
 					}
 					break
 				}
@@ -1106,7 +1126,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 						if err != nil {
 							err = fmt.Errorf("Could not read PCAP packet: %v", err)
 							if !issuedKill {
-								HandleError(PdmlCode, app, err, cb)
+								HandleError(PdmlCode, err, cb)
 							}
 							break
 						}
@@ -1119,16 +1139,16 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			waitErr := pcapCmd.Wait()
 			close(pcapExited)
 			if waitErr != nil && !issuedKill && pcapCtx.Err() == nil && stage2Ctx.Err() == nil {
-				HandleError(PdmlCode, app, MakeUsefulError(pcapCmd, waitErr), cb)
+				HandleError(PdmlCode, MakeUsefulError(pcapCmd, waitErr), cb)
 			} else if sawEOF {
 				if !issuedKill && pcapCtx.Err() == nil && stage2Ctx.Err() == nil && (len(packet) > 0 || strings.TrimSpace(lastLine) != "") {
-					HandleError(PdmlCode, app, fmt.Errorf("Could not read PCAP packet: truncated hexdump"), cb)
+					HandleError(PdmlCode, fmt.Errorf("Could not read PCAP packet: truncated hexdump"), cb)
 				} else {
 					readAllRequiredPcap = true
 				}
 			}
 
-			ps.MainRun(gowid.RunFunction(func(gowid.IApp) {
+			ps.MainRun(func() {
 				// Keep the first block and the most recently cached end in RAM.
 				ps.PacketCacheFn().Get(0)
 				if c.highestCachedRow != -1 {
@@ -1136,7 +1156,7 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 				}
 				markComplete := stage2Ctx.Err() == nil && !ps.ReadingFromFifo() && readAllRequiredPcap
 				ps.updateCacheEntryWithPcap(row, packets, markComplete)
-			}))
+			})
 
 		}, &c.stage2Wg, Goroutinewg)
 
@@ -1245,15 +1265,16 @@ OuterLoop:
 // - if the source of packets is a fifo/interface then
 //   - create a pipe
 //   - set PcapPsml to a Reader object that tracks bytes read from the pipe
+//
 // - start the PSML tshark command and get its stdout
 // - if the source of packets is a fifo/interface then
 //   - use inotify to wait for the tmp pcap file to appear
 //   - start the tail command to read the tmp file created by the interface loader
+//
 // - read the PSML and add to data structures
 //
 // Goroutines are started to track the process lifetimes of both processes.
-//
-func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb interface{}, app gowid.IApp) {
+func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb interface{}) {
 	// Used to cancel the tickers below which update list widgets with the latest data and
 	// update the progress meter. Note that if ctx is cancelled, then this context is cancelled
 	// too. When the 2/3 data loading processes are done, a goroutine will then run uiCtxCancel()
@@ -1291,9 +1312,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 
 	termshark.TrackedGo(func() {
 
-		e.MainRun(gowid.RunFunction(func(app gowid.IApp) {
-			HandleBegin(PsmlCode, app, cb)
-		}))
+		e.MainRun(func() {
+			HandleBegin(PsmlCode, cb)
+		})
 
 		var monWg sync.WaitGroup
 		psmlAborted := false
@@ -1305,11 +1326,11 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			// ticker routines that update the packet list UI with new data every second.
 			close(p.PsmlFinishedChan)
 
-			e.MainRun(gowid.RunFunction(func(gowid.IApp) {
-				HandleEnd(PsmlCode, app, cb)
+			e.MainRun(func() {
+				HandleEnd(PsmlCode, cb)
 				p.state = NotLoading
 				p.psmlCancelFn = nil
-			}))
+			})
 		}(p.PsmlFinishedChan)
 
 		//======================================================================
@@ -1345,7 +1366,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			fifoPipeReader, fifoPipeWriter, err = os.Pipe()
 			if err != nil {
 				err = fmt.Errorf("Could not create pipe: %v", err)
-				HandleError(PsmlCode, app, err, cb)
+				HandleError(PsmlCode, err, cb)
 				intPsmlCancelFn()
 				return
 			}
@@ -1366,7 +1387,6 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				loader:     iloader,
 				tail:       e,
 				callback:   cb,
-				app:        app,
 			}
 		}
 
@@ -1415,7 +1435,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					state = Terminated
 					if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !psmlAborted {
 						if err != nil {
-							HandleError(PsmlCode, app, MakeUsefulError(psmlCmd, err), cb)
+							HandleError(PsmlCode, MakeUsefulError(psmlCmd, err), cb)
 						}
 					}
 
@@ -1451,7 +1471,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 		psmlOut, err = p.PsmlCmd.StdoutReader()
 		if err != nil {
 			err = fmt.Errorf("Could not access pipe output: %v", err)
-			HandleError(PsmlCode, app, err, cb)
+			HandleError(PsmlCode, err, cb)
 			intPsmlCancelFn()
 			return
 		}
@@ -1468,7 +1488,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 		err = p.PsmlCmd.Start()
 		if err != nil {
 			err = fmt.Errorf("Error starting PSML command %v: %v", p.PsmlCmd, err)
-			HandleError(PsmlCode, app, err, cb)
+			HandleError(PsmlCode, err, cb)
 			intPsmlCancelFn()
 			return
 		}
@@ -1549,7 +1569,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 						fifoPipeWriter.Close()
 						if atomic.LoadUint32(&p.psmlStoppedDeliberately) == 0 && !e.TailStoppedDeliberately() && !psmlAborted {
 							if err != nil {
-								HandleError(PsmlCode, app, MakeUsefulError(tailCmd, err), cb)
+								HandleError(PsmlCode, MakeUsefulError(tailCmd, err), cb)
 							}
 						}
 
@@ -1590,7 +1610,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			waitForFileData(intPsmlCtx,
 				e.InterfaceFile(),
 				func(err error) {
-					HandleError(PsmlCode, app, err, cb)
+					HandleError(PsmlCode, err, cb)
 					intPsmlCancelFn()
 					p.tailCancelFn() // needed to end the goroutine, end if tailcmd has not started
 				},
@@ -1604,7 +1624,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 			err = p.tailCmd.Start()
 			if err != nil {
 				err = fmt.Errorf("Could not start tail command %v: %v", p.tailCmd, err)
-				HandleError(PsmlCode, app, err, cb)
+				HandleError(PsmlCode, err, cb)
 				intPsmlCancelFn()
 				p.tailCancelFn() // needed to end the goroutine, end if tailcmd has not started
 				return
@@ -1672,7 +1692,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				if err != io.EOF && !e.LoadWasCancelled() {
 					psmlAborted = true
 					err = fmt.Errorf("Could not read PSML data: %v", err)
-					HandleError(PsmlCode, app, err, cb)
+					HandleError(PsmlCode, err, cb)
 				}
 				break
 			}
@@ -1685,7 +1705,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					if len(p.packetPsmlHeaders) == 0 {
 						p.Unlock()
 						psmlAborted = true
-						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: empty structure header"), cb)
+						HandleError(PsmlCode, fmt.Errorf("Could not read PSML data: empty structure header"), cb)
 						break xmlLoop
 					}
 					// Don't keep the first column - we add on column number to all PSML
@@ -1696,7 +1716,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 				case "packet":
 					if len(curPsml) == 0 {
 						psmlAborted = true
-						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: packet missing frame number"), cb)
+						HandleError(PsmlCode, fmt.Errorf("Could not read PSML data: packet missing frame number"), cb)
 						break xmlLoop
 					}
 					// Track the mapping of packet number <section>12</section> to position
@@ -1705,7 +1725,7 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					pidx, err = strconv.Atoi(curPsml[0])
 					if err != nil {
 						psmlAborted = true
-						HandleError(PsmlCode, app, fmt.Errorf("Could not read PSML data: invalid frame number %q: %v", curPsml[0], err), cb)
+						HandleError(PsmlCode, fmt.Errorf("Could not read PSML data: invalid frame number %q: %v", curPsml[0], err), cb)
 						break xmlLoop
 					}
 
@@ -1735,8 +1755,8 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 					}
 
 					p.packetPsmlColors = append(p.packetPsmlColors, PacketColors{
-						FG: psmlColorToIColor(fg),
-						BG: psmlColorToIColor(bg),
+						FG: normalizePsmlColor(fg),
+						BG: normalizePsmlColor(bg),
 					})
 					p.Unlock()
 
@@ -1775,9 +1795,9 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e iPsmlLoaderEnv, cb
 						p.Lock()
 						p.packetPsmlHeaders = append(p.packetPsmlHeaders, string(tok))
 						p.Unlock()
-						e.MainRun(gowid.RunFunction(func(app gowid.IApp) {
-							handlePsmlHeader(PsmlCode, app, cb)
-						}))
+						e.MainRun(func() {
+							handlePsmlHeader(PsmlCode, cb)
+						})
 					} else {
 						curPsml = append(curPsml, string(format.TranslateHexCodes(tok)))
 						curCounts = append(curCounts, len(curPsml[len(curPsml)-1]))
@@ -1868,8 +1888,8 @@ func (p *PsmlLoader) PsmlColors() []PacketColors {
 	return p.packetPsmlColors
 }
 
-func (p *PsmlLoader) PsmlAverageLengths() []gwutil.IntOption {
-	res := make([]gwutil.IntOption, 0, len(p.packetAverageLength))
+func (p *PsmlLoader) PsmlAverageLengths() []OptionalInt {
+	res := make([]OptionalInt, 0, len(p.packetAverageLength))
 	for _, avg := range p.packetAverageLength {
 		res = append(res, avg.average())
 	}
@@ -1980,8 +2000,8 @@ type iIfaceLoaderEnv interface {
 
 // dumpcap -i eth0 -w /tmp/foo.pcap
 // dumpcap -i /dev/fd/3 -w /tmp/foo.pcap
-func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app gowid.IApp) {
-	i.totalFifoBytesWritten = gwutil.NoneInt64()
+func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}) {
+	i.totalFifoBytesWritten = optInt64{}
 
 	i.ifaceCtx, i.ifaceCancelFn = context.WithCancel(e.Context())
 
@@ -2002,7 +2022,7 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 	err := i.ifaceCmd.Start()
 	if err != nil {
 		err = fmt.Errorf("Error starting interface reader %v: %v", i.ifaceCmd, err)
-		HandleError(IfaceCode, app, err, cb)
+		HandleError(IfaceCode, err, cb)
 		return
 	}
 
@@ -2031,10 +2051,10 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 				}
 			}
 
-			e.MainRun(gowid.RunFunction(func(gowid.IApp) {
+			e.MainRun(func() {
 				i.state = NotLoading
 				i.ifaceCancelFn = nil
-			}))
+			})
 
 		}()
 
@@ -2063,7 +2083,7 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 						// This could be if termshark is started like this: cat nosuchfile.pcap | termshark -i -
 						// Then dumpcap will be started with /dev/fd/3 as its stdin, but will fail with EOF and
 						// exit status 1.
-						HandleError(IfaceCode, app, MakeUsefulError(ifaceCmd, err), cb)
+						HandleError(IfaceCode, MakeUsefulError(ifaceCmd, err), cb)
 					}
 				}
 
@@ -2113,11 +2133,11 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 				i.fifoError = err
 			}
 		} else {
-			i.totalFifoBytesWritten = gwutil.SomeInt64(fi.Size())
+			i.totalFifoBytesWritten = someInt64(fi.Size())
 		}
 		i.Unlock()
 
-		i.checkAllBytesRead(e, cb, app)
+		i.checkAllBytesRead(e, cb)
 	}, Goroutinewg)
 
 	//======================================================================
@@ -2136,11 +2156,11 @@ func (i *InterfaceLoader) loadIfacesSync(e iIfaceLoaderEnv, cb interface{}, app 
 // missed. In that case, the tail process is killed and its stdout closed,
 // which will trigger the psml reading process to shut down, and termshark
 // will turn off its loading UI.
-func (i *InterfaceLoader) checkAllBytesRead(e iTailCommand, cb interface{}, app gowid.IApp) {
+func (i *InterfaceLoader) checkAllBytesRead(e iTailCommand, cb interface{}) {
 	i.Lock()
 	cancel := false
-	if !i.totalFifoBytesWritten.IsNone() && !i.totalFifoBytesRead.IsNone() {
-		if i.totalFifoBytesRead.Val() == i.totalFifoBytesWritten.Val() {
+	if !i.totalFifoBytesWritten.isNone() && !i.totalFifoBytesRead.isNone() {
+		if i.totalFifoBytesRead.value() == i.totalFifoBytesWritten.value() {
 			cancel = true
 		}
 	}
@@ -2155,7 +2175,7 @@ func (i *InterfaceLoader) checkAllBytesRead(e iTailCommand, cb interface{}, app 
 	if cancel {
 		if fifoErr != nil {
 			err := fmt.Errorf("Fifo error: %v", fifoErr)
-			HandleError(IfaceCode, app, err, cb)
+			HandleError(IfaceCode, err, cb)
 		}
 
 		e.stopTail()
@@ -2208,7 +2228,7 @@ func (m LoadPcapSlice) String() string {
 //======================================================================
 
 func ProcessPdmlRequests(requests []LoadPcapSlice, mloader *ParentLoader,
-	loader *PdmlLoader, cb interface{}, app gowid.IApp) []LoadPcapSlice {
+	loader *PdmlLoader, cb interface{}) []LoadPcapSlice {
 Loop:
 	for {
 		if len(requests) == 0 {
@@ -2226,7 +2246,7 @@ Loop:
 				} else {
 					mloader.RenewPdmlLoader()
 					// ops?
-					mloader.loadPcapSync(ev.Row, ev.CancelCurrent, mloader, cb, app)
+					mloader.loadPcapSync(ev.Row, ev.CancelCurrent, mloader, cb)
 					requests = requests[1:]
 				}
 				break Loop
@@ -2238,12 +2258,17 @@ Loop:
 
 //======================================================================
 
-func psmlColorToIColor(col string) gowid.IColor {
-	if res, err := gowid.MakeRGBColorSafe(col); err != nil {
-		return nil
-	} else {
-		return res
+func normalizePsmlColor(col string) string {
+	if len(col) != 7 || col[0] != '#' {
+		return ""
 	}
+	for i := 1; i < len(col); i++ {
+		c := col[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return ""
+		}
+	}
+	return col
 }
 
 // https://stackoverflow.com/a/28005931/784226

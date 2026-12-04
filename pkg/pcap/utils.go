@@ -4,22 +4,31 @@
 
 package pcap
 
-import (
-	"github.com/gcla/gowid/gwutil"
-)
-
 //======================================================================
+
+type OptionalInt struct {
+	Value int
+	Valid bool
+}
+
+func (o OptionalInt) IsNone() bool {
+	return !o.Valid
+}
+
+func (o OptionalInt) Val() int {
+	return o.Value
+}
 
 type averageTracker struct {
 	count uint64
 	total uint64
 }
 
-func (a averageTracker) average() gwutil.IntOption {
+func (a averageTracker) average() OptionalInt {
 	if a.count == 0 {
-		return gwutil.NoneInt()
+		return OptionalInt{}
 	}
-	return gwutil.SomeInt(int(a.total / a.count))
+	return OptionalInt{Value: int(a.total / a.count), Valid: true}
 }
 
 func (a *averageTracker) update(more int) {

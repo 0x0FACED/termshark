@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/gcla/gowid"
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
@@ -91,13 +90,13 @@ type IConvsCallbacks interface {
 	AfterDataEnd(success bool)
 }
 
-func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool, resolve bool, app gowid.IApp, cb IConvsCallbacks) {
+func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
 	termshark.TrackedGo(func() {
-		c.loadConvAsync(pcap, convs, filter, abs, resolve, app, cb)
+		c.loadConvAsync(pcap, convs, filter, abs, resolve, runner, cb)
 	}, Goroutinewg)
 }
 
-func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, app gowid.IApp, cb IConvsCallbacks) {
+func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
 	c.convsCtx, c.convsCancelFn = context.WithCancel(c.mainCtx)
 
 	var monWg sync.WaitGroup
@@ -108,9 +107,9 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 		monWg.Wait()
 		cb.AfterDataEnd(success)
 		if begun {
-			app.Run(gowid.RunFunction(func(app gowid.IApp) {
-				pcap.HandleEnd(pcap.ConvCode, app, cb)
-			}))
+			runner.Run(func() {
+				pcap.HandleEnd(pcap.ConvCode, cb)
+			})
 		}
 	}()
 
@@ -149,7 +148,7 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 			case err = <-termChan:
 				state = pcap.Terminated
 				if !c.SuppressErrors && err != nil {
-					pcap.HandleError(pcap.ConvCode, app, pcap.MakeUsefulError(c.convsCmd, err), cb)
+					pcap.HandleError(pcap.ConvCode, pcap.MakeUsefulError(c.convsCmd, err), cb)
 				}
 
 			case pid := <-procChan:
@@ -176,7 +175,7 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 
 	convsOut, err := c.convsCmd.StdoutReader()
 	if err != nil {
-		pcap.HandleError(pcap.ConvCode, app, err, cb)
+		pcap.HandleError(pcap.ConvCode, err, cb)
 		return
 	}
 	var closeOutOnce sync.Once
@@ -184,14 +183,14 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 	defer closeOut()
 
 	begun = true
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
-		pcap.HandleBegin(pcap.ConvCode, app, cb)
-	}))
+	runner.Run(func() {
+		pcap.HandleBegin(pcap.ConvCode, cb)
+	})
 
 	err = c.convsCmd.Start()
 	if err != nil {
 		err = fmt.Errorf("Error starting %v: %v", c.convsCmd, err)
-		pcap.HandleError(pcap.ConvCode, app, err, cb)
+		pcap.HandleError(pcap.ConvCode, err, cb)
 		return
 	}
 

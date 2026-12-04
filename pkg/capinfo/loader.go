@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/gcla/gowid"
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
@@ -79,13 +78,13 @@ type ICapinfoCallbacks interface {
 	AfterCapinfoEnd(success bool)
 }
 
-func (c *Loader) StartLoad(pcap string, app gowid.IApp, cb ICapinfoCallbacks) {
+func (c *Loader) StartLoad(pcap string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
 	termshark.TrackedGo(func() {
-		c.loadCapinfoAsync(pcap, app, cb)
+		c.loadCapinfoAsync(pcap, runner, cb)
 	}, Goroutinewg)
 }
 
-func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallbacks) {
+func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
 	c.capinfoCtx, c.capinfoCancelFn = context.WithCancel(c.mainCtx)
 
 	var monWg sync.WaitGroup
@@ -96,9 +95,9 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 		monWg.Wait()
 		cb.AfterCapinfoEnd(success)
 		if begun {
-			app.Run(gowid.RunFunction(func(app gowid.IApp) {
-				pcap.HandleEnd(pcap.CapinfoCode, app, cb)
-			}))
+			runner.Run(func() {
+				pcap.HandleEnd(pcap.CapinfoCode, cb)
+			})
 		}
 	}()
 
@@ -137,7 +136,7 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 			case err = <-termChan:
 				state = pcap.Terminated
 				if !c.SuppressErrors && err != nil {
-					pcap.HandleError(pcap.CapinfoCode, app, pcap.MakeUsefulError(c.capinfoCmd, err), cb)
+					pcap.HandleError(pcap.CapinfoCode, pcap.MakeUsefulError(c.capinfoCmd, err), cb)
 				}
 
 			case pid := <-procChan:
@@ -164,7 +163,7 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 
 	capinfoOut, err := c.capinfoCmd.StdoutReader()
 	if err != nil {
-		pcap.HandleError(pcap.CapinfoCode, app, err, cb)
+		pcap.HandleError(pcap.CapinfoCode, err, cb)
 		return
 	}
 	var closeOutOnce sync.Once
@@ -172,14 +171,14 @@ func (c *Loader) loadCapinfoAsync(pcapf string, app gowid.IApp, cb ICapinfoCallb
 	defer closeOut()
 
 	begun = true
-	app.Run(gowid.RunFunction(func(app gowid.IApp) {
-		pcap.HandleBegin(pcap.CapinfoCode, app, cb)
-	}))
+	runner.Run(func() {
+		pcap.HandleBegin(pcap.CapinfoCode, cb)
+	})
 
 	err = c.capinfoCmd.Start()
 	if err != nil {
 		err = fmt.Errorf("Error starting capinfo %v: %v", c.capinfoCmd, err)
-		pcap.HandleError(pcap.CapinfoCode, app, err, cb)
+		pcap.HandleError(pcap.CapinfoCode, err, cb)
 		return
 	}
 
