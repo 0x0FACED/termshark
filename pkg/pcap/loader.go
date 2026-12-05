@@ -1229,6 +1229,13 @@ OuterLoop:
 			}
 		}
 
+		// Data written between OpenFile(O_CREATE) and watcher.Add won't emit a new
+		// fsnotify write event; treat a non-empty file as already ready.
+		if fi, err := os.Stat(filename); err == nil && fi.Size() > 0 {
+			removeWatcher(filename)
+			return
+		}
+
 	NotifyLoop:
 		for {
 			select {

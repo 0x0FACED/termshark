@@ -261,6 +261,11 @@ func CacheFile(bin string) string {
 }
 
 func CacheDir() string {
+	// Respect runtime XDG_CACHE_HOME overrides (e.g. t.Setenv in tests);
+	// shibukawa/configdir caches XDG_* env vars at package init time.
+	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
+		return filepath.Join(xdg, "termshark")
+	}
 	stdConf := configdir.New("", "termshark")
 	dirs := stdConf.QueryFolders(configdir.Cache)
 	return dirs[0].Path
@@ -488,6 +493,9 @@ func ReadGob(filePath string, object interface{}) error {
 }
 
 func WriteGob(filePath string, object interface{}) error {
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		return err
+	}
 	file, err := os.Create(filePath)
 	if err == nil {
 		defer file.Close()

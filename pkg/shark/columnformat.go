@@ -200,9 +200,8 @@ func InitValidColumns() error {
 		if err != nil {
 			log.Warnf("Did not generate tshark column formats (%v)", err)
 		} else {
-			err = termshark.WriteGob(termshark.CacheFile(tsharkColumnsCache), validColumns.fields)
-			if err != nil {
-				log.Warnf("Could not serialize tshark column formats (%v)", err)
+			if werr := termshark.WriteGob(termshark.CacheFile(tsharkColumnsCache), validColumns.fields); werr != nil {
+				log.Warnf("Could not serialize tshark column formats (%v)", werr)
 			}
 		}
 	}
