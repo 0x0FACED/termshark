@@ -245,7 +245,8 @@ func TestPTYPipedStdinUsesControllingTTY(t *testing.T) {
 			defer close(done2)
 			_, _ = io.Copy(cap2, ptmx2)
 		}()
-		waitForPTYContains(t, cap2, 12*time.Second, "[1] Packet List", "Frame 1:")
+		// Pipe captures enable AutoScroll, so the final rendered frame may be Frame 18 rather than Frame 1.
+		waitForPTYContains(t, cap2, 12*time.Second, "[1] Packet List", "Ready (18 packets)", "Frame ")
 		_, err = ptmx2.Write([]byte("ZZ"))
 		require.NoError(t, err)
 		require.NoError(t, pipeCmd.Wait())
