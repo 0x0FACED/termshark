@@ -10,6 +10,8 @@ Inspect `.pcap`/`.pcapng` files, sniff live network interfaces, filter traffic w
 
 **v2.6.0 is out now!** Built around a modern **Bubble Tea v2** terminal UI with built-in color themes, an interactive interface picker, a floating Command Palette, and Vim-style visual packet copying. See the [Changelog](CHANGELOG.md) for everything new.
 
+![Termshark v2.6.0 Demo](docs/images/demo.gif)
+
 ---
 
 ## Why Termshark?
