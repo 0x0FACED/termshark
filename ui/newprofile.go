@@ -145,7 +145,10 @@ func openNewProfile(app gowid.IApp) {
 		// profile link (if any) from the current. If there's a change, the current
 		// source is reloaded.
 		if linkCheckBox.IsChecked() && profileString != "" {
-			profiles.SetConfIn(cur, "main.wireshark-profile", profileString)
+			if err := profiles.SetConfInErr(cur, "main.wireshark-profile", profileString); err != nil {
+				OpenError(fmt.Sprintf("Could not save profile setting: %v", err), app)
+				return
+			}
 		}
 
 		err = ApplyCurrentProfile(app, prev, cur)

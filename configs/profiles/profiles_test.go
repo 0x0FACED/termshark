@@ -49,11 +49,37 @@ func TestReadDefaultConfigAndPersistError(t *testing.T) {
 	require.NoError(t, ReadDefaultConfig(dir))
 	require.Equal(t, "hello", ConfString("main.test-key", ""))
 
-	// Make config file read-only (and verify SetConfErr returns error unless running as root).
+	// Make config file read-only (and verify SetConfErr / DeleteConfErr return errors unless running as root).
 	if os.Geteuid() != 0 {
 		cfgPath := filepath.Join(dir, "termshark.toml")
 		require.NoError(t, os.Chmod(cfgPath, 0444))
 		t.Cleanup(func() { _ = os.Chmod(cfgPath, 0644) })
 		require.Error(t, SetConfErr("main.test-key", "blocked"))
+		require.Error(t, DeleteConfErr("main.test-key"))
 	}
+}
+
+func TestProfileCopyToUseAndDeleteInIsolatedDir(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "profiles"), 0o755))
+	oldDefault, oldProfile, oldName, oldDefDir := vDefault, vProfile, currentName, defaultConfigDir
+	vDefault, vProfile, currentName, defaultConfigDir = viper.New(), nil, "", ""
+	t.Cleanup(func() {
+		vDefault, vProfile, currentName, defaultConfigDir = oldDefault, oldProfile, oldName, oldDefDir
+	})
+
+	require.NoError(t, ReadDefaultConfig(dir))
+	require.NoError(t, CopyToAndUse("staging"))
+	require.Equal(t, "staging", CurrentName())
+	require.Contains(t, AllNonDefaultNames(), "staging")
+
+	require.NoError(t, SetConfErr("main.custom-flag", "yes"))
+	require.Equal(t, "yes", ConfString("main.custom-flag", ""))
+
+	require.NoError(t, Use("default"))
+	require.Equal(t, "default", CurrentName())
+	require.Equal(t, "", ConfString("main.custom-flag", ""))
+
+	require.NoError(t, Delete("staging"))
+	require.NotContains(t, AllNonDefaultNames(), "staging")
 }

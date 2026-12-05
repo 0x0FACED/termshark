@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/shibukawa/configdir"
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 )
 
@@ -24,6 +25,7 @@ var confMutex sync.Mutex
 
 // If this is non-nil, then the user has a profile loaded
 var currentName string
+var defaultConfigDir string
 var vProfile *viper.Viper
 var vDefault *viper.Viper
 
@@ -37,6 +39,9 @@ func init() {
 
 // First is error, second is warning
 func ReadDefaultConfig(dir string) error {
+	confMutex.Lock()
+	defaultConfigDir = dir
+	confMutex.Unlock()
 	return readConfig(vDefault, dir, "termshark", true)
 }
 
@@ -109,7 +114,9 @@ func ConfStringFrom(v *viper.Viper, vd *viper.Viper, name string, def string) st
 }
 
 func SetConf(name string, val interface{}) {
-	_ = SetConfInErr(Current(), name, val)
+	if err := SetConfInErr(Current(), name, val); err != nil {
+		log.Warnf("Could not save config key %s: %v", name, err)
+	}
 }
 
 func SetConfErr(name string, val interface{}) error {
@@ -117,7 +124,9 @@ func SetConfErr(name string, val interface{}) error {
 }
 
 func SetConfIn(v *viper.Viper, name string, val interface{}) {
-	_ = SetConfInErr(v, name, val)
+	if err := SetConfInErr(v, name, val); err != nil {
+		log.Warnf("Could not save config key %s: %v", name, err)
+	}
 }
 
 func SetConfInErr(v *viper.Viper, name string, val interface{}) error {
@@ -142,14 +151,20 @@ func confStrings(v *viper.Viper, vd *viper.Viper, name string) []string {
 }
 
 func DeleteConf(name string) {
-	deleteConf(Current(), name)
+	if err := deleteConfErr(Current(), name); err != nil {
+		log.Warnf("Could not delete config key %s: %v", name, err)
+	}
 }
 
-func deleteConf(v *viper.Viper, name string) {
+func DeleteConfErr(name string) error {
+	return deleteConfErr(Current(), name)
+}
+
+func deleteConfErr(v *viper.Viper, name string) error {
 	confMutex.Lock()
 	defer confMutex.Unlock()
 	v.Set(name, "")
-	v.WriteConfig()
+	return v.WriteConfig()
 }
 
 func ConfInt(name string, def int) int {
@@ -217,6 +232,15 @@ func writeConfigAs(v *viper.Viper, name string) error {
 }
 
 func profilesDir() (string, error) {
+	confMutex.Lock()
+	defDir := defaultConfigDir
+	confMutex.Unlock()
+	if defDir != "" {
+		p := filepath.Join(defDir, "profiles")
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			return p, nil
+		}
+	}
 	stdConf := configdir.New("", "termshark")
 	conf := stdConf.QueryFolderContainsFile("profiles")
 	if conf == nil {
@@ -244,8 +268,9 @@ func CopyToAndUse(name string) error {
 		}
 	}
 
-	vProfile.SetConfigFile(filepath.Join(dir, "termshark.toml"))
-	if err := vProfile.WriteConfig(); err != nil {
+	cfgFile := filepath.Join(dir, "termshark.toml")
+	vProfile.SetConfigFile(cfgFile)
+	if err := vProfile.WriteConfigAs(cfgFile); err != nil {
 		return err
 	}
 

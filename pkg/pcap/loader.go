@@ -1017,8 +1017,11 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 							cpacket = packet
 						}
 						packets = append(packets, cpacket)
-						ps.updateCacheEntryWithPdml(row, packets, false)
-						if len(packets) == c.KillAfterReadingThisMany {
+						reachedLimit := len(packets) == c.KillAfterReadingThisMany
+						if len(packets) <= 4 || len(packets)%16 == 0 || reachedLimit {
+							ps.updateCacheEntryWithPdml(row, packets, false)
+						}
+						if reachedLimit {
 							// Shortcut - we never take more than abcdex - so just kill here
 							issuedKill = true
 							readAllRequiredPdml = true
@@ -1102,17 +1105,16 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 			packets := make([][]byte, 0, c.opt.PacketsPerLoad)
 			issuedKill := false
 			readAllRequiredPcap := false
-			re := regexp.MustCompile(`([0-9a-f][0-9a-f] )`)
-			rd := bufio.NewReader(pcapOut)
-			packet := make([]byte, 0)
+			rd := bufio.NewReaderSize(pcapOut, 64*1024)
+			packet := make([]byte, 0, 256)
 			var lastLine string
 			sawEOF := false
 
 			for {
-				line, err := rd.ReadString('\n')
+				lineBytes, err := rd.ReadBytes('\n')
 				if err != nil {
 					if err == io.EOF {
-						lastLine = line
+						lastLine = string(lineBytes)
 						sawEOF = true
 					} else if !issuedKill && unexpectedPcapError(err) {
 						err = fmt.Errorf("Could not read PCAP packet: %v", err)
@@ -1121,33 +1123,20 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps iPdmlLoaderEnv, cb i
 					break
 				}
 
-				parseResults := re.FindAllStringSubmatch(string(line), -1)
-
-				if len(parseResults) < 1 {
+				if !appendHexdumpLineBytes(lineBytes, &packet) {
 					packets = append(packets, packet)
-					packet = make([]byte, 0)
+					packet = make([]byte, 0, 256)
 
 					readEnough := (len(packets) >= c.KillAfterReadingThisMany)
-					ps.updateCacheEntryWithPcap(row, packets, false)
+					if len(packets) <= 4 || len(packets)%16 == 0 || readEnough {
+						ps.updateCacheEntryWithPcap(row, packets, false)
+					}
 
 					if readEnough && !issuedKill {
 						// Shortcut - we never take more than abcdex - so just kill here
 						issuedKill = true
 						readAllRequiredPcap = true
 						pcapCancelFn()
-					}
-				} else {
-					// Ignore line number
-					for _, parsedByte := range parseResults[1:] {
-						b, err := strconv.ParseUint(string(parsedByte[0][0:2]), 16, 8)
-						if err != nil {
-							err = fmt.Errorf("Could not read PCAP packet: %v", err)
-							if !issuedKill {
-								HandleError(PdmlCode, err, cb)
-							}
-							break
-						}
-						packet = append(packet, byte(b))
 					}
 				}
 			}
@@ -2306,6 +2295,77 @@ func TempPcapFile(tokens ...string) string {
 		tokenClean,
 		termshark.DateStringForFilename(),
 	))
+}
+
+func hexNibble(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// appendHexdumpLineBytes parses one `tshark -x` hex dump line (offset + space(s) + hex bytes + optional ASCII)
+// without regex or string allocations. Returns false on blank/non-hex separator lines.
+func appendHexdumpLineBytes(line []byte, dst *[]byte) bool {
+	n := len(line)
+	for n > 0 && (line[n-1] == '\n' || line[n-1] == '\r') {
+		n--
+	}
+	if n == 0 {
+		return false
+	}
+
+	// Offset field: >= 2 hex digits followed by at least one space.
+	i := 0
+	for i < n {
+		if _, ok := hexNibble(line[i]); !ok {
+			break
+		}
+		i++
+	}
+	if i < 2 || i >= n || line[i] != ' ' {
+		return false
+	}
+	i++
+	if i < n && line[i] == ' ' {
+		i++
+	}
+
+	// Hex bytes section: up to 16 bytes per line with an optional midpoint extra space
+	// after byte 8; 3+ spaces (two consecutive spaces after separator) starts ASCII.
+	bytesOnLine := 0
+	for i+1 < n && bytesOnLine < 16 {
+		if line[i] == ' ' {
+			if line[i+1] == ' ' {
+				break
+			}
+			i++
+			if i+1 >= n {
+				break
+			}
+		}
+		hi, ok1 := hexNibble(line[i])
+		lo, ok2 := hexNibble(line[i+1])
+		if !ok1 || !ok2 {
+			break
+		}
+		if i+2 < n && line[i+2] != ' ' {
+			break
+		}
+		*dst = append(*dst, (hi<<4)|lo)
+		bytesOnLine++
+		if i+2 >= n {
+			break
+		}
+		i += 3
+	}
+	return true
 }
 
 //======================================================================

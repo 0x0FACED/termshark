@@ -4,10 +4,12 @@
 
 ### Added
 
-- Experimental Bubble Tea v2 frontend (`--ui=bubbletea` via `ui/btui`) implementing the virtualized PSML packet list (with column sorting and preserved frame identity), interactive PDML protocol tree, hex/ASCII bytes pane with bidirectional cursor/layer synchronization, `/` display filter bar with `pkg/fields` completion and debounced async validation, `Ctrl+F` (`n`/`N`) search across List/Tree/Hex, live/FIFO/stdin capture management (`x`/`Ctrl+C`, `c`, `R`, `a`, `Ctrl+Z`, `TurnOffPipe()`), and analysis views for Capinfos (`I`), Conversations (`V` with protocol tabs, sorting, and filter actions), and Follow Stream (`F` with ASCII/Hex/Raw, Client/Server, packet jump, and filter-out).
+- Bubble Tea v2 default frontend (`--ui=bubbletea` via `ui/btui`, with `--ui=gowid` retained as fallback) implementing the virtualized PSML packet list (with column sorting and preserved frame identity), interactive PDML protocol tree, hex/ASCII bytes pane with bidirectional cursor/layer synchronization, `/` display filter bar with `pkg/fields` completion and debounced async validation, `Ctrl+F` (`n`/`N`) search across List/Tree/Hex, live/FIFO/stdin capture management (`x`/`Ctrl+C`, `c`, `R`, `a`, `Ctrl+Z`, `TurnOffPipe()`), and analysis views for Capinfos (`I`), Conversations (`V` with protocol tabs, sorting, and filter actions), and Follow Stream (`F` with ASCII/Hex/Raw, Client/Server, packet jump, and filter-out).
+- Floating `:` Command Palette popup with command descriptions, argument completions, and history (`set`, `recents`, `filter`, `load`/`e`/`r`, `clear-filter`, `clear-packets`, `theme`/`no-theme`, `profile`, `columns`, `marks`, `wormhole`, `map`/`unmap`, `logs`/`config` with pager support, `help`, numeric `:<row>`), 8 additional built-in canonical color themes (`catppuccin`, `gruvbox`, `kanagawa`, `monokai`, `nord`, `onedark`, `rose-pine`, `tokyo-night`) with dark/light variants, 3 pane layouts (`|`), single-pane zoom (`\`), split resizing (`+`/`-`, `<`/`>`, `C-w =`), mouse click & wheel support, local/cross-file marks (`m`/`'`/`''`), vim chords (`gg`, `ZZ`, `C-w C-w`), TOML theme & dark-mode engine, Copy Mode (`y` with Vim-style `j`/`k`/`click` visual line range selection in Packet List, subtree/byte layers in Tree/Hex, format chooser, and `main.copy-command` timeout), runtime clipboard auto-detection (`wl-copy` under Wayland, `xclip`/`xsel` under X11) plus built-in `osc52` and `:set copy-command` presets, footer `a: Autoscroll: on/off` toggle hint, quit confirmation (`q`/`Q`/`:q`) & unsaved-capture prompt, interactive Columns Editor, Profile Creator, Magic Wormhole sender, and a floating scrollable display-filter suggestions dropdown (`pkg/fields` subfield merging, type hints, recent filters, operators, and mouse selection).
 
 ### Changed
 
+- Switched the default `--ui` frontend from `gowid` to `bubbletea` (`--ui=gowid` remains available for fallback), replaced the Gowid startup interface picker with a themed Bubble Tea v2 `IfacePickerModel` (`--ui=gowid` retains the legacy picker), wired controlling-TTY (`--tty` / `/dev/tty`) I/O for piped stdin sessions, restricted default `AutoScroll` to live/interface/pipe captures, reduced default live/pipe `pcap-bundle-size` to `100` (with immediate cancellation of stale PDML batches and no neighbor prefetch during live auto-scroll), removed per-packet `encoding/gob` and `xml.Marshal` reflection from PDML cache compression/decoding and replaced regex hexdump parsing in `pkg/pcap` with zero-alloc byte scanning, and virtualized `StreamView.Render` to format and style only visible stream lines.
 - Extracted UI-free `DisplayFilterValidator` and `FilterTokenBounds` into `pkg/fields/validator.go` (preserving `widgets/filter` compatibility via type aliases) and added UI-free conversation report parsing (`ParseConversations`, `BuildFilter`) in `pkg/convs/parse.go`.
 
 - Decoupled packet and analysis loaders (`pkg/pcap`, `pkg/capinfo`, `pkg/convs`, `pkg/streams`) from Gowid/tcell UI types via UI-free runner/handler interfaces and `OptionalInt`/`PacketColors`/`CommandError`, while preserving the existing TUI via `ui/loaderadapter.go`.
@@ -20,6 +22,11 @@
 - Parsed IPv6 `host:port` rows in Conversations and generated `ipv6.*` display filters for IPv6 TCP/UDP endpoints.
 - Propagated `tshark -G fields` errors and guarded short/colliding field rows; fixed `set disable-shark-fin`, `set copy-command-timeout`, `ClearMarksHandler` receivers, and `confwatcher.New()` error handling.
 - Fixed infinite XML decode loop in `pkg/streams`, `StdoutPipe`/`Wait()` races and completion status in `pkg/capinfo` and `pkg/convs`, missing-`tshark` panic in `pkg/shark`, and corrupt-cache panics in `pkg/pcap/pdml.go`.
+- Fixed `configs/profiles` `profilesDir()` and `CopyToAndUse()` to respect the active config directory from `ReadDefaultConfig` and `WriteConfigAs` when creating new profiles, added `DeleteConfErr`, and surfaced config persistence errors across `ui/btui` and `ui/newprofile.go`.
+- Bound the `--debug` pprof HTTP server to `127.0.0.1:6060` by default (configurable via `main.debug-addr`) instead of `0.0.0.0:6060`, and fixed a context-cancel leak in `ui/searchbyfilter.go`.
+- Fixed UTF-8 display-width calculation on floating popup/panel borders (`lipgloss.Width` / `runewidth.StringWidth`) and multi-segment field lookup (`strings.SplitN(..., ".", 2)` in `pkg/fields/TSharkFields.LookupField`) so type hints resolve for fields such as `ip.geoip.*`.
+- Fixed a shutdown deadlock in `pkg/confwatcher.ConfigWatcher.Close` when multiple unread config change events queued while the watcher loop blocked sending on `change`.
+- Honored `main.suppress-tshark-errors` (default `true`) for transient PSML/PDML loader errors in `ui/btui` (such as `tshark -T pdml` `exit status 14` mid-write on growing live captures), while still surfacing interface/capture errors.
 
 ## [2.5.0] - 2026-12-04
 
@@ -212,7 +219,8 @@ termshark -i eth0 --tty=/dev/pts/5
 
 - Initial release.
 
-[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/0x0FACED/termshark/releases/tag/v2.6.0
 [2.5.0]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0
 [2.5.0-rc.2]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.2
 [2.5.0-rc.1]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.1

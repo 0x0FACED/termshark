@@ -58,3 +58,37 @@ func TestConfigWatcherMissingFileDoesNotPanic(t *testing.T) {
 	cw.Close()
 	wg.Wait()
 }
+
+func TestConfigWatcherClosesWithoutDeadlockWhenUnreadEventsExist(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "termshark.toml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("[main]\n"), 0644))
+
+	var wg sync.WaitGroup
+	oldWG := Goroutinewg
+	Goroutinewg = &wg
+	t.Cleanup(func() {
+		wg.Wait()
+		Goroutinewg = oldWG
+	})
+
+	cw, err := newForPath(cfgFile)
+	require.NoError(t, err)
+	require.NotNil(t, cw)
+
+	for i := 0; i < 3; i++ {
+		require.NoError(t, os.WriteFile(cfgFile, []byte("[main]\ntest = true\n"), 0644))
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cw.Close()
+		cw.Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ConfigWatcher.Close deadlocked with unread events")
+	}
+}

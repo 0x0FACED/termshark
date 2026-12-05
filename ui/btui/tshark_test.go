@@ -17,6 +17,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/capinfo"
 	"github.com/0x0FACED/termshark/v2/pkg/convs"
 	"github.com/0x0FACED/termshark/v2/pkg/fields"
@@ -66,6 +67,32 @@ func TestBubbleTeaRealTSharkValidatorAndCompletion(t *testing.T) {
 		}
 	}
 	require.Equal(t, FilterInvalid, m.Filter.Status)
+
+	// Typing "tcp" (without a trailing dot) returns "tcp" [PROTO] plus top tcp.* subfields with type hints,
+	// rendered as a floating vertical dropdown under the token!
+	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	for _, r := range "tcp" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	debCmd2 := m.Filter.HandleDebounce(filterDebounceMsg{gen: m.Filter.Gen, text: m.Filter.Text})
+	for _, sc := range debCmd2().(tea.BatchMsg) {
+		if sc != nil {
+			m.Update(sc())
+		}
+	}
+	require.Contains(t, m.Filter.Completions, "tcp")
+	require.Contains(t, m.Filter.Completions, "tcp.port")
+	require.Contains(t, m.Filter.Completions, "tcp.srcport")
+	require.Contains(t, m.Filter.CompHints, "PROTO")
+	require.Contains(t, m.Filter.CompHints, "UINT16")
+
+	v := m.View()
+	plainView := ansi.Strip(v.Content)
+	require.Contains(t, plainView, "Suggestions (")
+	require.Contains(t, plainView, "tcp.port")
+	require.Contains(t, plainView, "UINT16")
+	require.Equal(t, 100, lipgloss.Width(v.Content))
+	require.Equal(t, 30, lipgloss.Height(v.Content))
 }
 
 func TestBubbleTeaRealTSharkFixture(t *testing.T) {
@@ -140,9 +167,10 @@ func (d *realTSharkDriver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !d.done && !d.inner.psmlLoading && len(d.inner.Table.Rows) > 0 && d.inner.loadedPdmlDone && d.inner.loadedPcapDone {
 		d.done = true
 		d.rendered = d.inner.View().Content
-		return d, tea.Batch(cmd, func() tea.Msg {
-			return tea.KeyPressMsg{Code: 'q', Text: "q"}
-		})
+		return d, tea.Batch(cmd, tea.Sequence(
+			func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} },
+			func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} },
+		))
 	}
 	return d, cmd
 }

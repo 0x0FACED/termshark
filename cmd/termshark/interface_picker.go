@@ -12,12 +12,20 @@ import (
 	"github.com/gcla/gowid/widgets/text"
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/system"
+	"github.com/0x0FACED/termshark/v2/ui/btui"
 	"github.com/gdamore/tcell/v2"
 	log "github.com/sirupsen/logrus"
 )
 
 // Release the picker screen before starting capture, so extcap can prompt on the terminal.
-func pickCaptureInterface(tty string, interfaces []termshark.CaptureInterface, signals <-chan os.Signal) (termshark.CaptureInterface, bool, error) {
+func pickCaptureInterface(uiMode string, tty string, darkMode bool, interfaces []termshark.CaptureInterface, signals <-chan os.Signal) (termshark.CaptureInterface, bool, error) {
+	if uiMode != "gowid" {
+		return btui.PickCaptureInterface(tty, interfaces, darkMode, signals)
+	}
+	return pickCaptureInterfaceGowid(tty, interfaces, signals)
+}
+
+func pickCaptureInterfaceGowid(tty string, interfaces []termshark.CaptureInterface, signals <-chan os.Signal) (termshark.CaptureInterface, bool, error) {
 	var selected termshark.CaptureInterface
 	done := false
 	rows := make([]gowid.IWidget, 0, len(interfaces))

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const hexBytesPerLine = 16
@@ -207,8 +207,54 @@ func (h *HexPane) layerForOffset(pos int) (inProto, inField bool) {
 	return inProto, inField
 }
 
+// ScrollLines scrolls the viewport without moving the cursor, clamped to valid line bounds.
+func (h *HexPane) ScrollLines(delta int, viewHeight int) bool {
+	if len(h.Data) == 0 {
+		return false
+	}
+	prev := h.OffsetLine
+	h.OffsetLine += delta
+	maxOff := h.totalLines() - viewHeight
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if h.OffsetLine > maxOff {
+		h.OffsetLine = maxOff
+	}
+	if h.OffsetLine < 0 {
+		h.OffsetLine = 0
+	}
+	return h.OffsetLine != prev
+}
+
+// CopyRange returns [start, end) for copy-mode level (0 = all bytes, 1..len(Layers) = layer).
+func (h *HexPane) CopyRange(copyLevel int) (int, int) {
+	if len(h.Data) == 0 {
+		return 0, 0
+	}
+	if copyLevel > 0 && copyLevel <= len(h.Layers) {
+		layer := h.Layers[len(h.Layers)-copyLevel]
+		s, e := layer.Start, layer.End
+		if s < 0 {
+			s = 0
+		}
+		if e > len(h.Data) {
+			e = len(h.Data)
+		}
+		if e > s {
+			return s, e
+		}
+	}
+	return 0, len(h.Data)
+}
+
 // Render renders a hex+ASCII hexdump with active layer and cursor highlighting.
 func (h *HexPane) Render(width, height int, focused bool) string {
+	return h.RenderThemed(width, height, focused, DefaultTheme(true), false, 0)
+}
+
+// RenderThemed renders a hex+ASCII hexdump with ThemePalette and optional copy-mode range highlight.
+func (h *HexPane) RenderThemed(width, height int, focused bool, pal ThemePalette, copyActive bool, copyLevel int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
@@ -222,11 +268,17 @@ func (h *HexPane) Render(width, height int, focused bool) string {
 
 	h.ensureCursorVisible(height)
 
-	offsetStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	protoStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
-	fieldStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("117"))
-	cursorFocusedStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("214"))
-	cursorBlurredStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("250"))
+	offsetStyle := pal.HexAddr
+	protoStyle := pal.HexLayerSelected
+	fieldStyle := pal.HexFieldSelected
+	copyStyle := pal.CopyHighlight
+	cursorFocusedStyle := pal.HexByteSelected
+	cursorBlurredStyle := pal.HexFieldUnselected
+
+	copyStart, copyEnd := 0, 0
+	if copyActive {
+		copyStart, copyEnd = h.CopyRange(copyLevel)
+	}
 
 	total := h.totalLines()
 	endLine := h.OffsetLine + height
@@ -263,6 +315,9 @@ func (h *HexPane) Render(width, height int, focused bool) string {
 
 			inProto, inField := h.layerForOffset(pos)
 			switch {
+			case copyActive && pos >= copyStart && pos < copyEnd:
+				b.WriteString(copyStyle.Render(hexStr))
+				ascii.WriteString(copyStyle.Render(asciiStr))
 			case pos == h.Cursor && focused:
 				b.WriteString(cursorFocusedStyle.Render(hexStr))
 				ascii.WriteString(cursorFocusedStyle.Render(asciiStr))
@@ -286,7 +341,7 @@ func (h *HexPane) Render(width, height int, focused bool) string {
 		b.WriteString(offsetStyle.Render("|"))
 		b.WriteString(ascii.String())
 		b.WriteString(offsetStyle.Render("|"))
-		lines = append(lines, b.String())
+		lines = append(lines, ansi.Truncate(b.String(), width, ""))
 	}
 
 	for len(lines) < height {

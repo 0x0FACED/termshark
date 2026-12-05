@@ -5,13 +5,15 @@ package btui
 
 import (
 	"context"
-	"encoding/xml"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
 	"github.com/0x0FACED/termshark/v2/pkg/capinfo"
 	"github.com/0x0FACED/termshark/v2/pkg/convs"
 	"github.com/0x0FACED/termshark/v2/pkg/fields"
@@ -47,24 +49,35 @@ type startInitialLoadMsg struct{}
 
 // RunOptions configures a Bubble Tea frontend session.
 type RunOptions struct {
-	SourceLabel   string
-	PcapFile      string
-	IfaceSources  []pcap.IPacketSource
-	CaptureFilter string
-	DisplayFilter string
-	IfaceTmpFile  string
-	AutoScroll    bool
-	UseColors     bool
-	WarmFields    bool
-	Cmds          pcap.ILoaderCmds
-	Opts          pcap.Options
-	Loader        *pcap.PacketLoader
-	OpsChan       <-chan func()
-	Validator     fields.IValidator
-	Completer     fields.IPrefixCompleter
-	CapinfoCmds   capinfo.ILoaderCmds
-	ConvsCmds     convs.ILoaderCmds
-	StreamCmds    streams.ILoaderCmds
+	TTY               string
+	Signals           <-chan os.Signal
+	SourceLabel       string
+	PcapFile          string
+	IfaceSources      []pcap.IPacketSource
+	PickerInterfaces  []termshark.CaptureInterface
+	OnInterfaceChosen func(iface termshark.CaptureInterface) string
+	CaptureFilter     string
+	DisplayFilter     string
+	IfaceTmpFile      string
+	WriteToSelected   bool
+	OnCaptureDelete   func()
+	AutoScroll        bool
+	UseColors         bool
+	DarkMode          bool
+	ThemeName         string
+	LayoutName        string
+	UsePagerExec      bool
+	WarmFields        bool
+	Cmds              pcap.ILoaderCmds
+	Opts              pcap.Options
+	Loader            *pcap.PacketLoader
+	OpsChan           <-chan func()
+	Validator         fields.IValidator
+	Completer         fields.IPrefixCompleter
+	CapinfoCmds       capinfo.ILoaderCmds
+	ConvsCmds         convs.ILoaderCmds
+	StreamCmds        streams.ILoaderCmds
+	CopyExec          CopyExecFunc
 }
 
 // Model is the Bubble Tea v2 model for termshark's workspace and analysis overlays.
@@ -77,11 +90,35 @@ type Model struct {
 	handlers *loaderHandlers
 	Loader   *pcap.PacketLoader
 
-	Filter FilterBar
-	Search SearchBar
-	Table  PacketTable
-	Tree   TreePane
-	Hex    HexPane
+	Filter     FilterBar
+	Search     SearchBar
+	Minibuffer MinibufferBar
+	Table      PacketTable
+	Tree       TreePane
+	Hex        HexPane
+
+	Theme   ThemePalette
+	Layout  LayoutMode
+	Zoomed  bool
+	Splits  SplitOffsets
+	Chords  KeyChordState
+	Marks   MarksState
+	KeyMaps []KeyMapEntry
+
+	CopyMode         CopyModeState
+	IfacePicker      *IfacePickerModel
+	PickingInterface bool
+	Modal            ModalKind
+	Confirm       ConfirmDialog
+	CopyModal     CopyChoiceModal
+	Help          HelpModal
+	MarksView     MarksModal
+	Columns       ColumnsModal
+	Wormhole      WormholeModal
+	ProfileCreate ProfileCreateModal
+	Viewer        TextViewerModal
+
+	replayingMap bool
 
 	Overlay          ActiveOverlay
 	Capinfo          CapinfoView
@@ -140,6 +177,13 @@ func NewModel(parentCtx context.Context, opts RunOptions) *Model {
 		}
 	}
 
+	pal := LoadActiveThemePalette(opts.ThemeName, opts.DarkMode)
+
+	layoutName := opts.LayoutName
+	if layoutName == "" {
+		layoutName = profiles.ConfString("main.layout", "mainview")
+	}
+
 	m := &Model{
 		opts:        opts,
 		ctx:         ctx,
@@ -148,9 +192,14 @@ func NewModel(parentCtx context.Context, opts RunOptions) *Model {
 		Loader:      loader,
 		Filter:      NewFilterBar(opts.DisplayFilter, opts.Validator, opts.Completer),
 		Search:      NewSearchBar(),
+		Minibuffer:  NewMinibufferBar(),
 		Table:       NewPacketTable(opts.AutoScroll),
 		Tree:        NewTreePane(),
 		Hex:         NewHexPane(),
+		Theme:       pal,
+		Layout:      ParseLayoutMode(layoutName),
+		Marks:       NewMarksState(),
+		KeyMaps:     LoadBtuiKeyMappings(),
 		Capinfo:     NewCapinfoView(),
 		Convs:       NewConvsView(),
 		Stream:      NewStreamView(),
@@ -164,6 +213,12 @@ func NewModel(parentCtx context.Context, opts RunOptions) *Model {
 	m.handlers = &loaderHandlers{emit: runner.emit}
 	if opts.OpsChan == nil {
 		m.opts.OpsChan = pcap.OpsChan
+	}
+	if len(opts.PickerInterfaces) > 0 && opts.PcapFile == "" && len(opts.IfaceSources) == 0 {
+		picker := NewIfacePickerModel(opts.PickerInterfaces, opts.DarkMode)
+		picker.Theme = pal
+		m.IfacePicker = picker
+		m.PickingInterface = true
 	}
 	return m
 }
@@ -183,6 +238,7 @@ func (m *Model) Close() {
 	m.Capinfo.Stop()
 	m.Convs.Stop()
 	m.Stream.Stop()
+	m.Wormhole.Stop()
 	if m.Filter.Validator != nil {
 		_, _ = m.Filter.Validator.Kill()
 	}
@@ -249,6 +305,9 @@ func (m *Model) applyFilterCmd(expr string) tea.Cmd {
 	if m.Loader == nil || m.Loader.ParentLoader == nil || m.Loader.Empty() {
 		return nil
 	}
+	if expr != "" {
+		termshark.AddToRecentFilters(expr)
+	}
 	m.Filter.Applied = expr
 	m.ErrorText = ""
 	m.StatusText = fmt.Sprintf("Applying filter %q...", expr)
@@ -261,8 +320,62 @@ func (m *Model) applyFilterCmd(expr string) tea.Cmd {
 	}
 }
 
+func (m *Model) startCaptureFromPicker(iface termshark.CaptureInterface) {
+	m.PickingInterface = false
+	m.opts.IfaceSources = []pcap.IPacketSource{pcap.InterfaceSource{Iface: iface.Name}}
+	m.SourceLabel = iface.Name
+	tmp := ""
+	if m.opts.OnInterfaceChosen != nil {
+		tmp = m.opts.OnInterfaceChosen(iface)
+	}
+	if tmp != "" {
+		m.opts.IfaceTmpFile = tmp
+	} else if m.opts.IfaceTmpFile == "" {
+		m.opts.IfaceTmpFile = pcap.TempPcapFile(iface.Name)
+	}
+	m.Table.AutoScroll = profiles.ConfBool("main.auto-scroll", true)
+	m.StatusText = fmt.Sprintf("Starting live capture on %s...", iface.Name)
+}
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+
+	if m.PickingInterface && m.IfacePicker != nil {
+		switch msg := msg.(type) {
+		case tea.WindowSizeMsg:
+			if msg.Width > 0 {
+				m.Width = msg.Width
+			}
+			if msg.Height > 0 {
+				m.Height = msg.Height
+			}
+			m.IfacePicker.Update(msg)
+			return m, nil
+		case tea.KeyPressMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
+			m.IfacePicker.Update(msg)
+			if m.IfacePicker.canceled {
+				m.Close()
+				return m, tea.Quit
+			}
+			if m.IfacePicker.confirmed {
+				m.startCaptureFromPicker(m.IfacePicker.chosen)
+				if cmd := m.runInitialLoad(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if cmd := m.maybeListenOps(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if cmd := m.maybeArmTick(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if len(cmds) == 0 {
+					return m, nil
+				}
+				return m, tea.Batch(cmds...)
+			}
+			return m, nil
+		}
+	}
 
 	switch msg := msg.(type) {
 	case startInitialLoadMsg:
@@ -391,6 +504,42 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, waitEventCmd(m.ctx, m.runner.events))
 
+	case copyFinishedMsg:
+		if msg.err != nil {
+			m.ErrorText = msg.err.Error()
+		} else {
+			m.StatusText = fmt.Sprintf("Copied: %s", msg.desc)
+		}
+
+	case wormholeCodeMsg:
+		if msg.gen == m.Wormhole.Gen {
+			m.Wormhole.Code = msg.code
+		}
+		cmds = append(cmds, waitEventCmd(m.ctx, m.runner.events))
+
+	case wormholeProgressMsg:
+		if msg.gen == m.Wormhole.Gen {
+			m.Wormhole.SentBytes = msg.sent
+			m.Wormhole.TotalBytes = msg.total
+		}
+		cmds = append(cmds, waitEventCmd(m.ctx, m.runner.events))
+
+	case wormholeDoneMsg:
+		if msg.gen == m.Wormhole.Gen {
+			if msg.err != nil {
+				m.Wormhole.State = wormholeFailed
+				m.Wormhole.ErrorText = msg.err.Error()
+			} else {
+				m.Wormhole.State = wormholeComplete
+			}
+		}
+		cmds = append(cmds, waitEventCmd(m.ctx, m.runner.events))
+
+	case pagerFinishedMsg:
+		if msg.err != nil {
+			m.ErrorText = fmt.Sprintf("Pager failed: %v", msg.err)
+		}
+
 	case tickMsg:
 		m.tickArmed = false
 		m.syncFromLoader()
@@ -398,8 +547,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ResumeMsg:
 		m.syncFromLoader()
 
+	case tea.MouseClickMsg:
+		if cmd := m.handleMouseClick(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+
+	case tea.MouseWheelMsg:
+		m.handleMouseWheel(msg)
+
 	case tea.KeyPressMsg:
-		quit, keyCmd := m.handleKey(msg)
+		quit, keyCmd := m.handleKeyWithMap(msg)
 		if keyCmd != nil {
 			cmds = append(cmds, keyCmd)
 		}
@@ -435,9 +592,13 @@ func (m *Model) handleLoaderEvent(ev loaderEventMsg) {
 		m.loadedPdmlDone = false
 		m.loadedPcapDone = false
 		m.captureStopped = false
+		m.CopyMode.Active = false
 		m.cacheReqs = m.cacheReqs[:0]
 		m.ErrorText = ""
 		m.StatusText = "Cleared"
+		if m.Marks.PendingJump == nil {
+			m.Marks.ClearLocal()
+		}
 		if m.Loader != nil && m.Loader.ParentLoader != nil {
 			m.Filter.SetInitialText(m.Loader.DisplayFilter())
 		}
@@ -447,11 +608,15 @@ func (m *Model) handleLoaderEvent(ev loaderEventMsg) {
 			m.SourceLabel = pcap.SourcesString(m.Loader.PacketSources())
 		}
 		m.captureStopped = false
+		m.CopyMode.Active = false
 		m.Capinfo.ResetCache()
 		m.Convs.ResetCache()
 		m.Stream.ResetCache()
 		m.Overlay = OverlayNone
 		m.StatusText = "Loading source..."
+		if m.Marks.PendingJump == nil {
+			m.Marks.ClearLocal()
+		}
 
 	case eventBegin:
 		if ev.code&pcap.PsmlCode != 0 {
@@ -515,7 +680,10 @@ func (m *Model) handleLoaderEvent(ev loaderEventMsg) {
 		if ev.code&pcap.IfaceCode != 0 {
 			m.ifaceLoading = false
 		}
-		m.ErrorText = formatLoaderError(ev.err)
+		suppress := profiles.ConfBool("main.suppress-tshark-errors", true)
+		if ev.code&pcap.IfaceCode != 0 || !suppress {
+			m.ErrorText = formatLoaderError(ev.err)
+		}
 		if ev.code&pcap.PdmlCode != 0 {
 			m.Tree.Message = "Error loading PDML details."
 			m.Hex.Message = "Error loading packet bytes."
@@ -526,6 +694,7 @@ func (m *Model) handleLoaderEvent(ev loaderEventMsg) {
 func (m *Model) syncFromLoader() {
 	listH, _, _ := m.paneBodyHeights()
 	m.Table.SyncFromLoader(m.Loader, listH)
+	m.tryCompletePendingGlobalJump()
 	m.syncSelectedDetails()
 }
 
@@ -569,12 +738,9 @@ func (m *Model) syncSelectedDetails() {
 	pdmlChanged := m.loadedRow != origRow || (!m.loadedPdmlDone && havePdmlNow)
 	pcapChanged := m.loadedRow != origRow || (!m.loadedPcapDone && havePcapNow)
 
-	var pdmlData []byte
-	var pdmlErr error
-	hasPdml := false
+	var pktHandle pcap.IPdmlPacket
 	if pdmlChanged && havePdmlNow {
-		pdmlData, pdmlErr = xml.Marshal(entry.Pdml[idx].Packet())
-		hasPdml = true
+		pktHandle = entry.Pdml[idx]
 	}
 
 	var rawHex []byte
@@ -586,11 +752,8 @@ func (m *Model) syncSelectedDetails() {
 	m.Loader.PdmlLoader.Unlock()
 
 	if pdmlChanged {
-		if pdmlErr != nil {
-			m.Tree.Clear(fmt.Sprintf("Error decoding packet structure: %v", pdmlErr))
-			m.loadedPdmlDone = true
-		} else if hasPdml {
-			treeModel := pdmltree.DecodePacket(pdmlData)
+		if pktHandle != nil {
+			treeModel := decodePdmlPacketHandle(pktHandle)
 			m.Tree.SetPacket(treeModel)
 			m.Tree.EnsureVisible(treeH)
 			m.loadedPdmlDone = true
@@ -637,7 +800,7 @@ func (m *Model) requestSliceForRow(row int) {
 		Row:           base,
 		CancelCurrent: true,
 	})
-	if neighbor != base {
+	if !(m.Table.AutoScroll && m.isInterfaceSource() && !m.captureStopped) && neighbor != base {
 		m.cacheReqs = append(m.cacheReqs, pcap.LoadPcapSlice{
 			Row: neighbor,
 		})
@@ -649,9 +812,28 @@ func (m *Model) processPdmlRequests() {
 		return
 	}
 	if m.Loader.PdmlLoader.IsLoading() {
-		return
+		req := m.cacheReqs[0]
+		if !req.CancelCurrent || m.Loader.PdmlLoader.LoadingRow() == req.Row {
+			return
+		}
 	}
 	m.cacheReqs = pcap.ProcessPdmlRequests(m.cacheReqs, m.Loader.ParentLoader, m.Loader.PdmlLoader, m.handlers)
+}
+
+func decodePdmlPacketHandle(h pcap.IPdmlPacket) *pdmltree.Model {
+	if h == nil {
+		return nil
+	}
+	content := h.Packet().Content
+	if len(content) == 0 {
+		return nil
+	}
+	// Avoid xml.Marshal reflection by wrapping raw PDML inner XML directly.
+	buf := make([]byte, 0, len(content)+17)
+	buf = append(buf, "<packet>"...)
+	buf = append(buf, content...)
+	buf = append(buf, "</packet>"...)
+	return pdmltree.DecodePacket(buf)
 }
 
 func (m *Model) flushPendingOps() {
@@ -693,6 +875,30 @@ func (m *Model) maybeArmTick() tea.Cmd {
 	})
 }
 
+func (m *Model) handleKeyWithMap(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if !m.replayingMap && m.Modal == ModalNone && m.Overlay == OverlayNone &&
+		!m.Minibuffer.Open && m.ActivePane != PaneFilter && m.ActivePane != PaneSearch && !m.CopyMode.Active {
+		for _, km := range m.KeyMaps {
+			if keyMatches(km.From, msg) {
+				m.replayingMap = true
+				defer func() { m.replayingMap = false }()
+				var cmds []tea.Cmd
+				for _, step := range km.To {
+					quit, cmd := m.handleKey(step)
+					if cmd != nil {
+						cmds = append(cmds, cmd)
+					}
+					if quit {
+						return true, tea.Batch(cmds...)
+					}
+				}
+				return false, tea.Batch(cmds...)
+			}
+		}
+	}
+	return m.handleKey(msg)
+}
+
 func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	key := msg.String()
 	listH, treeH, hexH := m.paneBodyHeights()
@@ -700,6 +906,15 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	if key == "ctrl+z" {
 		return false, tea.Suspend
 	}
+
+	if m.Modal != ModalNone {
+		return m.handleModalKey(msg)
+	}
+
+	if m.CopyMode.Active {
+		return m.handleCopyModeKey(msg)
+	}
+
 	if key == "ctrl+c" {
 		if m.Overlay != OverlayNone {
 			m.Capinfo.Stop()
@@ -720,7 +935,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return false, m.handleOverlayKey(msg)
 	}
 
+	if m.Minibuffer.Open {
+		return m.handleMinibufferKey(msg)
+	}
+
 	if key == "ctrl+f" {
+		m.Chords.Clear()
 		m.Search.Toggle(m.ActivePane)
 		if m.Search.Open {
 			m.ActivePane = PaneSearch
@@ -757,12 +977,63 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
+	if m.Chords.HasPending() {
+		return m.handlePendingChord(msg, listH, treeH, hexH)
+	}
+
 	switch key {
-	case "q":
-		m.Close()
-		return true, tea.Quit
+	case "q", "Q":
+		return m.requestQuit()
 	case "esc":
 		m.ErrorText = ""
+		m.Chords.Clear()
+		return false, nil
+	case ":":
+		m.Minibuffer.OpenBar("")
+		return false, nil
+	case "?":
+		m.openHelpModal("ui")
+		return false, nil
+	case "y":
+		m.enterCopyMode()
+		return false, nil
+	case "|":
+		m.Layout = m.Layout.Next()
+		m.Zoomed = false
+		profiles.SetConf("main.layout", m.Layout.ConfigName())
+		m.StatusText = fmt.Sprintf("Layout: %s", m.Layout.ConfigName())
+		return false, nil
+	case "\\":
+		if m.ActivePane != PaneList && m.ActivePane != PaneTree && m.ActivePane != PaneHex {
+			m.ActivePane = PaneList
+		}
+		m.Zoomed = !m.Zoomed
+		if m.Zoomed {
+			m.StatusText = "Zoomed active pane (\\ to restore)"
+		} else {
+			m.StatusText = fmt.Sprintf("Restored layout: %s", m.Layout.ConfigName())
+		}
+		return false, nil
+	case "+":
+		m.adjustVerticalSplit(1)
+		return false, nil
+	case "-":
+		m.adjustVerticalSplit(-1)
+		return false, nil
+	case "g":
+		m.Chords.PartialgCmd = true
+		return false, nil
+	case "Z":
+		m.Chords.PartialZCmd = true
+		return false, nil
+	case "m":
+		m.Chords.PartialmCmd = true
+		return false, nil
+	case "'":
+		m.Chords.PartialQuoteCmd = true
+		return false, nil
+	case "ctrl+w":
+		m.Chords.PartialCtrlWCmd = true
 		return false, nil
 	case "x", "ctrl+e":
 		if m.isCapturingOrLoading() {
@@ -843,7 +1114,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 				step = 1
 			}
 			changed = m.Table.Move(step, listH)
-		case "g", "home":
+		case "home":
 			changed = m.Table.GotoTop(listH)
 		case "G", "end":
 			changed = m.Table.GotoBottom(listH)
@@ -859,6 +1130,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			changed = m.Tree.Move(-1, treeH)
 		case "down", "j":
 			changed = m.Tree.Move(1, treeH)
+		case "<":
+			m.adjustHorizontalSplit(-2)
+		case ">":
+			m.adjustHorizontalSplit(2)
 		case "pgup", "ctrl+u":
 			step := treeH / 2
 			if step < 1 {
@@ -877,7 +1152,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			changed = m.Tree.CollapseOrLeft(treeH)
 		case "enter", "space":
 			changed = m.Tree.ToggleCurrent(treeH)
-		case "g", "home":
+		case "home":
 			changed = m.Tree.GotoTop(treeH)
 		case "G", "end":
 			changed = m.Tree.GotoBottom(treeH)
@@ -897,6 +1172,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			changed = m.Hex.MoveByte(-hexBytesPerLine, hexH)
 		case "down", "j":
 			changed = m.Hex.MoveByte(hexBytesPerLine, hexH)
+		case "<":
+			m.adjustHorizontalSplit(-2)
+		case ">":
+			m.adjustHorizontalSplit(2)
 		case "pgup", "ctrl+u":
 			step := (hexH / 2) * hexBytesPerLine
 			if step < hexBytesPerLine {
@@ -913,8 +1192,6 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			changed = m.Hex.GotoLineStart(hexH)
 		case "$", "end":
 			changed = m.Hex.GotoLineEnd(hexH)
-		case "g":
-			changed = m.Hex.GotoTop(hexH)
 		case "G":
 			changed = m.Hex.GotoBottom(hexH)
 		}
@@ -967,115 +1244,174 @@ func (m *Model) runSearch(forward bool) {
 
 func (m *Model) extraTopLines() int {
 	extra := 1 // FilterBar always occupies 1 line
-	if m.ActivePane == PaneFilter && len(m.Filter.Completions) > 0 {
-		extra++
-	}
 	if m.Search.Open {
 		extra++
 	}
 	return extra
 }
 
-// paneBodyHeights splits available terminal height across List, Tree, and Hex panes,
-// reserving header, footer, filter/search lines, and 2 border lines per pane.
-func (m *Model) paneBodyHeights() (int, int, int) {
-	avail := m.Height - 8 - m.extraTopLines()
-	if avail < 6 {
-		return 2, 2, 2
+func (m *Model) extraBottomLines() int {
+	extra := 1 // footer always occupies 1 line
+	if m.Minibuffer.Open {
+		extra++
 	}
-	listH := avail * 40 / 100
-	treeH := avail * 35 / 100
-	if listH < 3 {
-		listH = 3
+	return extra
+}
+
+func (m *Model) layoutGeometry() LayoutGeometry {
+	w := m.Width
+	if w < 20 {
+		w = 20
+	}
+	topY := 1 + m.extraTopLines()
+	bodyH := m.Height - topY - m.extraBottomLines()
+	return ComputeLayout(w, bodyH, topY, m.Layout, m.Zoomed, m.ActivePane, m.Splits)
+}
+
+// paneBodyHeights returns inner body heights for List, Tree, and Hex panes from active layout geometry.
+func (m *Model) paneBodyHeights() (int, int, int) {
+	geo := m.layoutGeometry()
+	listH := geo.List.BodyHeight()
+	treeH := geo.Tree.BodyHeight()
+	hexH := geo.Hex.BodyHeight()
+	if listH < 2 {
+		listH = 2
 	}
 	if treeH < 2 {
 		treeH = 2
 	}
-	hexH := avail - listH - treeH
 	if hexH < 2 {
 		hexH = 2
-		if listH > 3 {
-			listH--
-		} else if treeH > 2 {
-			treeH--
-		}
 	}
 	return listH, treeH, hexH
 }
 
 func (m *Model) View() tea.View {
+	if m.PickingInterface && m.IfacePicker != nil {
+		return m.IfacePicker.View()
+	}
 	w := m.Width
 	if w < 20 {
 		w = 20
 	}
-	innerW := w - 2
-	if innerW < 10 {
-		innerW = 10
+	h := m.Height
+	if h < 12 {
+		h = 12
 	}
-	listH, treeH, hexH := m.paneBodyHeights()
 
 	rows := []string{
 		m.renderHeader(w),
-		m.Filter.Render(w, m.ActivePane == PaneFilter),
-	}
-	if m.ActivePane == PaneFilter && len(m.Filter.Completions) > 0 {
-		rows = append(rows, m.Filter.RenderCompletions(w))
+		m.Filter.RenderThemed(w, m.ActivePane == PaneFilter, m.Theme),
 	}
 	if m.Search.Open && m.Overlay == OverlayNone {
 		rows = append(rows, m.Search.Render(w))
 	}
+
 	switch m.Overlay {
 	case OverlayCapinfo:
+		innerW := w - 2
+		if innerW < 10 {
+			innerW = 10
+		}
 		bodyH := m.overlayBodyHeight()
-		rows = append(rows, m.renderBox("Capture File Properties (capinfos)", m.Capinfo.Render(innerW, bodyH), w, bodyH, true))
+		rows = append(rows, m.renderBox("Capture File Properties (capinfos)", m.Capinfo.Render(innerW, bodyH), w, bodyH, true, false))
 	case OverlayConvs:
+		innerW := w - 2
+		if innerW < 10 {
+			innerW = 10
+		}
 		bodyH := m.overlayBodyHeight()
-		rows = append(rows, m.renderBox("Conversations", m.Convs.Render(innerW, bodyH), w, bodyH, true))
+		rows = append(rows, m.renderBox("Conversations", m.Convs.Render(innerW, bodyH), w, bodyH, true, false))
 	case OverlayStream:
+		innerW := w - 2
+		if innerW < 10 {
+			innerW = 10
+		}
 		bodyH := m.overlayBodyHeight()
 		title := fmt.Sprintf("Follow %s Stream %d", strings.ToUpper(m.Stream.Proto), m.Stream.StreamIdx)
-		rows = append(rows, m.renderBox(title, m.Stream.Render(innerW, bodyH), w, bodyH, true))
+		rows = append(rows, m.renderBox(title, m.Stream.Render(innerW, bodyH), w, bodyH, true, false))
 	default:
-		rows = append(rows,
-			m.renderBox("[1] Packet List", m.Table.Render(innerW, listH, m.ActivePane == PaneList, m.opts.UseColors), w, listH, m.ActivePane == PaneList),
-			m.renderBox("[2] Packet Structure", m.Tree.Render(innerW, treeH, m.ActivePane == PaneTree), w, treeH, m.ActivePane == PaneTree),
-			m.renderBox("[3] Packet Bytes", m.Hex.Render(innerW, hexH, m.ActivePane == PaneHex), w, hexH, m.ActivePane == PaneHex),
-		)
+		geo := m.layoutGeometry()
+		var listBox, treeBox, hexBox string
+		if geo.List.W > 0 {
+			copyStart, copyEnd := -1, -1
+			copyList := m.CopyMode.Active && m.CopyMode.Pane == PaneList
+			if copyList {
+				copyStart, copyEnd, _ = m.listCopyRange()
+			}
+			listBox = m.renderBox(
+				"[1] Packet List",
+				m.Table.RenderThemed(geo.List.BodyWidth(), geo.List.BodyHeight(), m.ActivePane == PaneList, m.opts.UseColors, m.Theme, copyList, copyStart, copyEnd),
+				geo.List.W,
+				geo.List.BodyHeight(),
+				m.ActivePane == PaneList,
+				copyList,
+			)
+		}
+		if geo.Tree.W > 0 {
+			treeBox = m.renderBox(
+				"[2] Packet Structure",
+				m.Tree.RenderThemed(geo.Tree.BodyWidth(), geo.Tree.BodyHeight(), m.ActivePane == PaneTree, m.Theme, m.CopyMode.Active && m.CopyMode.Pane == PaneTree, m.CopyMode.Level),
+				geo.Tree.W,
+				geo.Tree.BodyHeight(),
+				m.ActivePane == PaneTree,
+				m.CopyMode.Active && m.CopyMode.Pane == PaneTree,
+			)
+		}
+		if geo.Hex.W > 0 {
+			hexBox = m.renderBox(
+				"[3] Packet Bytes",
+				m.Hex.RenderThemed(geo.Hex.BodyWidth(), geo.Hex.BodyHeight(), m.ActivePane == PaneHex, m.Theme, m.CopyMode.Active && m.CopyMode.Pane == PaneHex, m.CopyMode.Level),
+				geo.Hex.W,
+				geo.Hex.BodyHeight(),
+				m.ActivePane == PaneHex,
+				m.CopyMode.Active && m.CopyMode.Pane == PaneHex,
+			)
+		}
+		rows = append(rows, RenderLayout(m.Layout, m.Zoomed, m.ActivePane, listBox, treeBox, hexBox))
+	}
+
+	if m.Minibuffer.Open {
+		rows = append(rows, m.Minibuffer.Render(w, m.Theme))
 	}
 	rows = append(rows, m.renderFooter(w))
 
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	if m.ActivePane == PaneFilter && m.Overlay == OverlayNone && m.Modal == ModalNone && !m.Minibuffer.Open && len(m.Filter.Completions) > 0 {
+		rect := m.Filter.DropdownRect(w, h)
+		if popup := m.Filter.RenderDropdown(w, h, m.Theme); popup != "" {
+			content = OverlayPopupAt(content, popup, rect.X, rect.Y, w, h)
+		}
+	}
+	if m.Minibuffer.Open && m.Modal == ModalNone && len(m.Minibuffer.Completions) > 0 {
+		rect := m.Minibuffer.PaletteRect(w, h)
+		if popup := m.Minibuffer.RenderPalette(w, h, m.Theme); popup != "" {
+			content = OverlayPopupAt(content, popup, rect.X, rect.Y, w, h)
+		}
+	}
+	if m.Modal != ModalNone {
+		if modal := m.renderModal(w, h); modal != "" {
+			content = OverlayModal(content, modal, w, h)
+		}
+	}
+
+	v := tea.NewView(content)
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }
 
-func (m *Model) renderBox(title, body string, totalW, bodyH int, focused bool) string {
-	borderColor := lipgloss.Color("240")
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("248"))
-	if focused {
-		borderColor = lipgloss.Color("39")
-		titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+func (m *Model) renderBox(title, body string, totalW, bodyH int, focused bool, copyActive bool) string {
+	borderColor := m.Theme.Border
+	titleStyle := m.Theme.Title
+	if copyActive {
+		borderColor = m.Theme.CopyBorder
+		titleStyle = m.Theme.CopyLabel
+	} else if focused {
+		borderColor = m.Theme.BorderFocus
+		titleStyle = m.Theme.TitleFocus
 	}
-
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(borderColor).
-		Width(totalW).
-		Height(bodyH + 2).
-		Render(body)
-
-	lines := strings.Split(box, "\n")
-	if len(lines) > 0 && totalW > 6 {
-		renderedTitle := " " + title + " "
-		fillLen := totalW - 3 - len(renderedTitle)
-		if fillLen >= 1 {
-			borderStyle := lipgloss.NewStyle().Foreground(borderColor)
-			lines[0] = borderStyle.Render("╭─") +
-				titleStyle.Render(renderedTitle) +
-				borderStyle.Render(strings.Repeat("─", fillLen)+"╮")
-		}
-	}
-	return strings.Join(lines, "\n")
+	return renderTitledBox(title, body, totalW, bodyH, borderColor, titleStyle)
 }
 
 func (m *Model) renderHeader(width int) string {
@@ -1092,6 +1428,21 @@ func (m *Model) renderHeader(width int) string {
 	if m.Table.AutoScroll && m.isInterfaceSource() {
 		parts = append(parts, "[AUTO]")
 	}
+	if m.CopyMode.Active {
+		if m.CopyMode.Pane == PaneList {
+			lo, hi, all := m.listCopyRange()
+			if all {
+				parts = append(parts, fmt.Sprintf("[COPY:ALL %d]", len(m.Table.Rows)))
+			} else if lo >= 0 && hi >= lo {
+				parts = append(parts, fmt.Sprintf("[COPY:%d rows]", hi-lo+1))
+			}
+		} else {
+			parts = append(parts, fmt.Sprintf("[COPY:%d/%d]", m.CopyMode.Level, m.CopyMode.Max))
+		}
+	}
+	if m.Zoomed {
+		parts = append(parts, "[ZOOM]")
+	}
 	switch {
 	case m.ifaceLoading || (m.Loader != nil && m.Loader.ParentLoader != nil && m.Loader.InterfaceLoader.IsLoading()):
 		parts = append(parts, "[capturing]")
@@ -1101,10 +1452,7 @@ func (m *Model) renderHeader(width int) string {
 		parts = append(parts, "[stopped]")
 	}
 	text := padRightPlain(strings.Join(parts, " | "), width)
-	return lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("15")).
-		Background(lipgloss.Color("24")).
+	return m.Theme.Header.
 		MaxWidth(width).
 		Inline(true).
 		Render(text)
@@ -1113,10 +1461,7 @@ func (m *Model) renderHeader(width int) string {
 func (m *Model) renderFooter(width int) string {
 	if m.ErrorText != "" {
 		msg := padRightPlain("ERR (Esc to clear): "+strings.ReplaceAll(m.ErrorText, "\n", " "), width)
-		return lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("15")).
-			Background(lipgloss.Color("160")).
+		return m.Theme.ErrorFooter.
 			MaxWidth(width).
 			Inline(true).
 			Render(msg)
@@ -1131,17 +1476,40 @@ func (m *Model) renderFooter(width int) string {
 	case OverlayStream:
 		help = "m: ASCII/Hex/Raw | d: dir | j/k: chunk | Enter: jump packet | o: filter out | Esc/q: back"
 	default:
-		help = "/: filter | I/V/F: capinfo/convs/stream | x/c/R: capture | Ctrl+F: search | q: quit"
+		if m.CopyMode.Active {
+			if m.CopyMode.Pane == PaneList {
+				lo, hi, all := m.listCopyRange()
+				count := 0
+				if lo >= 0 && hi >= lo {
+					count = hi - lo + 1
+				}
+				scope := fmt.Sprintf("%d selected", count)
+				if all {
+					scope = fmt.Sprintf("ALL %d", len(m.Table.Rows))
+				}
+				help = fmt.Sprintf("j/k/click: range (%s) | a/Left: all | o: swap anchor | Ctrl+C/Enter: copy | q/Esc: exit", scope)
+			} else {
+				help = "Left/Right: scope | Ctrl+C/Enter: copy | q/Esc: exit copy mode"
+			}
+		} else {
+			autoLabel := "a: Autoscroll: off"
+			if m.Table.AutoScroll {
+				autoLabel = "a: Autoscroll: on"
+			}
+			if m.isInterfaceSource() {
+				help = autoLabel + " | x: stop | /: filter | :: palette | |: layout | \\: zoom | y: copy | I/V/F: tools | ?: help | q/ZZ: quit"
+			} else {
+				help = "/: filter | :: palette | " + autoLabel + " | |: layout | \\: zoom | y: copy | I/V/F: tools | ?: help | q/ZZ: quit"
+			}
+		}
 	}
-	if m.StatusText != "" && m.Overlay == OverlayNone {
+	if m.StatusText != "" && m.Overlay == OverlayNone && !m.CopyMode.Active {
 		help = m.StatusText + " | " + help
 	}
-	return lipgloss.NewStyle().
-		Foreground(lipgloss.Color("250")).
-		Background(lipgloss.Color("235")).
+	return m.Theme.Footer.
 		MaxWidth(width).
 		Inline(true).
-		Render(padRightPlain(help, width))
+		Render(padRightPlain(truncatePlain(help, width), width))
 }
 
 func (m *Model) isInterfaceSource() bool {
@@ -1249,12 +1617,8 @@ func (m *Model) activePcapFile() string {
 }
 
 func (m *Model) overlayBodyHeight() int {
-	// header (1) + filter (1..2) + box borders (2) + footer (1)
-	extra := 1
-	if m.ActivePane == PaneFilter && len(m.Filter.Completions) > 0 {
-		extra++
-	}
-	h := m.Height - 4 - extra
+	// header (1) + extra top + box borders (2) + extra bottom
+	h := m.Height - 3 - m.extraTopLines() - m.extraBottomLines()
 	if h < 4 {
 		return 4
 	}
@@ -1338,12 +1702,9 @@ func (m *Model) currentSelectedPdmlModel() *pdmltree.Model {
 		m.Loader.PdmlLoader.Unlock()
 		return nil
 	}
-	raw, err := xml.Marshal(entry.Pdml[idx].Packet())
+	pktHandle := entry.Pdml[idx]
 	m.Loader.PdmlLoader.Unlock()
-	if err != nil {
-		return nil
-	}
-	return pdmltree.DecodePacket(raw)
+	return decodePdmlPacketHandle(pktHandle)
 }
 
 func (m *Model) handleOverlayKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -1400,7 +1761,20 @@ func (m *Model) handleOverlayKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// Run launches the experimental Bubble Tea v2 frontend until the user quits.
+func openTTYProgramOpts(tty string) ([]tea.ProgramOption, func(), error) {
+	if tty == "" {
+		return nil, func() {}, nil
+	}
+	ttyf, err := os.OpenFile(tty, os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not open terminal %s: %w", tty, err)
+	}
+	opts := []tea.ProgramOption{tea.WithInput(ttyf), tea.WithOutput(ttyf)}
+	cleanup := func() { _ = ttyf.Close() }
+	return opts, cleanup, nil
+}
+
+// Run launches the Bubble Tea v2 frontend until the user quits.
 func Run(opts RunOptions) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1408,7 +1782,15 @@ func Run(opts RunOptions) error {
 	m := NewModel(ctx, opts)
 	defer m.Close()
 
-	p := tea.NewProgram(m)
-	_, err := p.Run()
+	progOpts, cleanupTTY, err := openTTYProgramOpts(opts.TTY)
+	if err != nil {
+		return err
+	}
+	defer cleanupTTY()
+
+	p := tea.NewProgram(m, progOpts...)
+	stopSignals := forwardSignalsToProgram(p, opts.Signals)
+	defer stopSignals()
+	_, err = p.Run()
 	return err
 }

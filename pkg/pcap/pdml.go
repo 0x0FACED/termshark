@@ -90,18 +90,27 @@ func (p SnappiedPdmlPacket) Packet() PdmlPacket {
 }
 
 func (p SnappiedPdmlPacket) Uncompress() PdmlPacket {
-	var res PdmlPacket
-	if err := unsnappy(&res, &p.Data); err != nil {
+	r := snappystream.NewReader(bytes.NewReader(p.Data.Bytes()), false)
+	content, err := io.ReadAll(r)
+	if err != nil {
 		log.Errorf("Could not decode snappy PDML packet: %v", err)
 		return PdmlPacket{}
 	}
-	return res
+	return PdmlPacket{
+		XMLName: xml.Name{Local: "packet"},
+		Content: content,
+	}
 }
 
 func SnappyPdmlPacket(p PdmlPacket) IPdmlPacket {
 	res := SnappiedPdmlPacket{}
-	if err := snappy(p, &res.Data); err != nil {
+	w := snappystream.NewBufferedWriter(&res.Data)
+	if _, err := w.Write(p.Content); err != nil {
 		log.Errorf("Could not encode snappy PDML packet: %v", err)
+		return p
+	}
+	if err := w.Close(); err != nil {
+		log.Errorf("Could not finalize snappy PDML packet: %v", err)
 		return p
 	}
 	return res

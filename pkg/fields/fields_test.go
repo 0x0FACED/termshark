@@ -66,6 +66,10 @@ func TestFieldsErrorsAndMalformedLines(t *testing.T) {
 		ok, fld := f.LookupField("foo.bar")
 		require.True(t, ok)
 		require.Equal(t, FT_STRING, fld.Type)
+		ok, fld = f.LookupField("foo.bar.baz")
+		require.True(t, ok)
+		require.Equal(t, FT_UINT8, fld.Type)
+		require.Equal(t, "UINT8", f.LookupTypeLabel("foo.bar.baz"))
 		_, hasTCP := f.ser.Protocols["tcp"]
 		require.True(t, hasTCP)
 	})

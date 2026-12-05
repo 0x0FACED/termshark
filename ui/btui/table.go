@@ -442,8 +442,26 @@ func formatTableLine(cells []string, widths []int) string {
 	return b.String()
 }
 
+// RowAtRelY returns the visual row index corresponding to relY inside the table body
+// (where relY == 0 is the column header line).
+func (t *PacketTable) RowAtRelY(relY int) (int, bool) {
+	if relY <= 0 || len(t.Rows) == 0 {
+		return -1, false
+	}
+	vis := t.Offset + (relY - 1)
+	if vis < 0 || vis >= len(t.Rows) {
+		return -1, false
+	}
+	return vis, true
+}
+
 // Render renders the header line + virtualized visible rows within width x height.
 func (t *PacketTable) Render(width, height int, focused bool, useColors bool) string {
+	return t.RenderThemed(width, height, focused, useColors, DefaultTheme(true), false, -1, -1)
+}
+
+// RenderThemed renders the packet table using the provided ThemePalette and copy-mode selection range.
+func (t *PacketTable) RenderThemed(width, height int, focused bool, useColors bool, pal ThemePalette, copyActive bool, copyStart, copyEnd int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
@@ -461,9 +479,10 @@ func (t *PacketTable) Render(width, height int, focused bool, useColors bool) st
 		return renderMessageLines("No columns.", width, height)
 	}
 
-	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("252")).Background(lipgloss.Color("236")).MaxWidth(width).Inline(true)
-	selFocusedStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("39")).MaxWidth(width).Inline(true)
-	selBlurStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("238")).MaxWidth(width).Inline(true)
+	headerStyle := pal.ListHeader.MaxWidth(width).Inline(true)
+	selFocusedStyle := pal.ListRowFocus.MaxWidth(width).Inline(true)
+	selBlurStyle := pal.ListRowSelected.MaxWidth(width).Inline(true)
+	copyStyle := pal.CopyHighlight.MaxWidth(width).Inline(true)
 	normalStyle := lipgloss.NewStyle().MaxWidth(width).Inline(true)
 
 	lines := make([]string, 0, height)
@@ -484,6 +503,8 @@ func (t *PacketTable) Render(width, height int, focused bool, useColors bool) st
 		orig := t.OriginalRow(vis)
 		line := formatTableLine(t.Rows[orig], widths)
 		switch {
+		case copyActive && vis >= copyStart && vis <= copyEnd:
+			lines = append(lines, copyStyle.Render(padRightPlain(line, width)))
 		case vis == t.Selected && focused:
 			lines = append(lines, selFocusedStyle.Render(padRightPlain(line, width)))
 		case vis == t.Selected:

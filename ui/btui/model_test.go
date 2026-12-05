@@ -219,9 +219,10 @@ func (d *scriptDriver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(d.inner.Tree.Rows) > 3 {
 			d.rendered = d.inner.View().Content
 			d.step = 3
-			return d, tea.Batch(cmd, func() tea.Msg {
-				return tea.KeyPressMsg{Code: 'q', Text: "q"}
-			})
+			return d, tea.Batch(cmd, tea.Sequence(
+				func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} },
+				func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} },
+			))
 		}
 	}
 

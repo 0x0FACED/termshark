@@ -53,6 +53,10 @@ import (
 // Run cmain() and afterwards make sure all goroutines stop, then exit with
 // the correct exit code. Go's main() prototype does not provide for returning
 // a value.
+func debugListenAddr() string {
+	return profiles.ConfString("main.debug-addr", "127.0.0.1:6060")
+}
+
 func main() {
 	// TODO - fix this later. goroutinewg is used every time a
 	// goroutine is started, to ensure we don't terminate until all are
@@ -548,11 +552,10 @@ func cmain() int {
 	}
 
 	if debug {
-		for _, addr := range termshark.LocalIPs() {
-			log.Infof("Starting debug web server at http://%s:6060/debug/pprof/", addr)
-		}
+		debugAddr := debugListenAddr()
+		log.Infof("Starting debug web server at http://%s/debug/pprof/", debugAddr)
 		go func() {
-			log.Println(http.ListenAndServe("0.0.0.0:6060", nil))
+			log.Println(http.ListenAndServe(debugAddr, nil))
 		}()
 	}
 
@@ -717,6 +720,7 @@ func cmain() int {
 		}
 	}
 
+	var pickerInterfaces []termshark.CaptureInterface
 	if chooseInterface {
 		interfaces, err := termshark.Interfaces()
 		if err != nil {
@@ -727,15 +731,19 @@ func cmain() int {
 			fmt.Fprintln(os.Stderr, "TShark reported no capture interfaces.")
 			return 1
 		}
-		iface, ok, err := pickCaptureInterface(usetty, interfaces, sigChan)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Could not choose a capture interface: %v\n", err)
-			return 1
+		if opts.UI == "bubbletea" {
+			pickerInterfaces = interfaces
+		} else {
+			iface, ok, err := pickCaptureInterface(opts.UI, usetty, profiles.ConfBool("main.dark-mode", true), interfaces, sigChan)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Could not choose a capture interface: %v\n", err)
+				return 1
+			}
+			if !ok {
+				return 0
+			}
+			psrcs = append(psrcs, pcap.InterfaceSource{Iface: iface.Name})
 		}
-		if !ok {
-			return 0
-		}
-		psrcs = append(psrcs, pcap.InterfaceSource{Iface: iface.Name})
 	}
 
 	watcher, err := confwatcher.New()
@@ -758,7 +766,7 @@ func cmain() int {
 		// fifo. In all cases, we save the packets to a file so that if a
 		// filter is applied, we can restart - and so that we preserve the
 		// capture at the end of running termshark.
-		if len(pcap.FileSystemSources(psrcs)) == 0 && startedSuccessfully && !ui.WriteToSelected && !ui.WriteToDeleted {
+		if len(psrcs) > 0 && len(pcap.FileSystemSources(psrcs)) == 0 && startedSuccessfully && !ui.WriteToSelected && !ui.WriteToDeleted {
 			fmt.Fprintf(os.Stderr, "Packets read from %s have been saved in %s\n", pcap.SourcesString(psrcs), ifacePcapFilename)
 		}
 	}()
@@ -818,7 +826,13 @@ func cmain() int {
 		ui.PacketColors = false
 	}
 	cacheSize := profiles.ConfInt("main.pcap-cache-size", 64)
-	bundleSize := profiles.ConfInt("main.pcap-bundle-size", 1000)
+	defaultBundle := 1000
+	if len(pcap.FileSystemSources(psrcs)) == 0 {
+		// Smaller stage-2 slices on live/pipe captures avoid repeatedly re-parsing
+		// up to 1000 packets from packet #1 while auto-scroll follows fast traffic.
+		defaultBundle = 100
+	}
+	bundleSize := profiles.ConfInt("main.pcap-bundle-size", defaultBundle)
 	if bundleSize <= 0 {
 		maxBundleSize := 100000
 		log.Infof("Config specifies pcap-bundle-size as %d - setting to max (%d)", bundleSize, maxBundleSize)
@@ -857,14 +871,27 @@ func cmain() int {
 			log.Warnf("Could not initialize PSML column metadata: %v", err)
 		}
 		fileSrcs = pcap.FileSystemSources(psrcs)
+		btAutoScroll := ui.AutoScroll && len(fileSrcs) == 0
 		btOpts := btui.RunOptions{
-			DisplayFilter: displayFilter,
-			CaptureFilter: captureFilter,
-			AutoScroll:    ui.AutoScroll,
-			UseColors:     ui.PacketColors,
-			WarmFields:    true,
-			Cmds:          pcap.PcapCmds,
-			Opts:          pcap.PcapOpts,
+			Signals:          sigChan,
+			PickerInterfaces: pickerInterfaces,
+			DisplayFilter:    displayFilter,
+			CaptureFilter:    captureFilter,
+			AutoScroll:       btAutoScroll,
+			UseColors:        ui.PacketColors,
+			DarkMode:         ui.DarkMode,
+			LayoutName:       profiles.ConfString("main.layout", "mainview"),
+			WriteToSelected:  ui.WriteToSelected,
+			OnCaptureDelete: func() {
+				ui.WriteToDeleted = true
+			},
+			UsePagerExec: true,
+			WarmFields:   true,
+			Cmds:         pcap.PcapCmds,
+			Opts:         pcap.PcapOpts,
+		}
+		if runtime.GOOS != "windows" && (opts.TtyValue() != "" || !termshark.IsTerminal(os.Stdin.Fd()) || !termshark.IsTerminal(os.Stdout.Fd())) {
+			btOpts.TTY = usetty
 		}
 		if len(fileSrcs) > 0 {
 			absfile, err := filepath.Abs(fileSrcs[0].Name())
@@ -872,8 +899,19 @@ func cmain() int {
 				fmt.Fprintf(os.Stderr, "Could not determine working directory: %v\n", err)
 				return 1
 			}
+			termshark.AddToRecentFiles(absfile)
 			btOpts.PcapFile = absfile
 			btOpts.SourceLabel = fileSrcs[0].Name()
+		} else if len(pickerInterfaces) > 0 {
+			btOpts.OnInterfaceChosen = func(iface termshark.CaptureInterface) string {
+				tmp := pcap.TempPcapFile(iface.Name)
+				if ui.WriteToSelected {
+					tmp = string(opts.WriteTo)
+				}
+				ifacePcapFilename = tmp
+				psrcs = []pcap.IPacketSource{pcap.InterfaceSource{Iface: iface.Name}}
+				return tmp
+			}
 		} else {
 			for _, psrc := range psrcs {
 				if psrc.IsInterface() {

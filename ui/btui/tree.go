@@ -320,8 +320,69 @@ func (p *TreePane) clampCursor(viewHeight int) {
 	}
 }
 
+// SelectAtRelCoord selects the row at relY inside the tree body and toggles expansion if
+// the click landed on its expand/collapse marker or it was already selected.
+func (p *TreePane) SelectAtRelCoord(relX, relY, viewHeight int) (changed bool, toggled bool) {
+	if relY < 0 || len(p.Rows) == 0 {
+		return false, false
+	}
+	idx := p.Offset + relY
+	if idx < 0 || idx >= len(p.Rows) {
+		return false, false
+	}
+	wasSelected := p.Cursor == idx
+	p.Cursor = idx
+	p.captureSelection()
+	p.clampCursor(viewHeight)
+	row := p.Rows[idx]
+	markerStart := row.Depth * 2
+	onMarker := row.HasChildren && relX >= markerStart && relX < markerStart+3
+	if row.HasChildren && (onMarker || wasSelected) {
+		toggled = p.ToggleCurrent(viewHeight)
+	}
+	return !wasSelected || toggled, toggled
+}
+
+// SelectedCopyDepth returns how many ancestor levels exist above the selected node.
+func (p *TreePane) SelectedCopyDepth() int {
+	sel, ok := p.Selected()
+	if !ok {
+		return 0
+	}
+	return len(sel.IndexPath) - 1
+}
+
+// CopyTargetAtLevel returns the pdmltree.Model at the requested ancestor level (0 = selected node,
+// 1 = parent, ...).
+func (p *TreePane) CopyTargetAtLevel(level int) *pdmltree.Model {
+	if p.Root == nil {
+		return nil
+	}
+	sel, ok := p.Selected()
+	if !ok || len(sel.IndexPath) == 0 {
+		return p.Root
+	}
+	end := len(sel.IndexPath) - level
+	if end < 1 {
+		end = 1
+	}
+	cur := p.Root
+	for _, idx := range sel.IndexPath[:end] {
+		if idx < 0 || idx >= len(cur.Children_) {
+			return cur
+		}
+		cur = cur.Children_[idx]
+	}
+	return cur
+}
+
 // Render renders the visible PDML tree rows within width x height.
 func (p *TreePane) Render(width, height int, focused bool) string {
+	return p.RenderThemed(width, height, focused, DefaultTheme(true), false, 0)
+}
+
+// RenderThemed renders the PDML tree with ThemePalette and optional copy-mode subtree highlighting.
+func (p *TreePane) RenderThemed(width, height int, focused bool, pal ThemePalette, copyActive bool, copyLevel int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
@@ -340,10 +401,22 @@ func (p *TreePane) Render(width, height int, focused bool) string {
 		end = len(p.Rows)
 	}
 
-	selFocusedStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("39")).MaxWidth(width).Inline(true)
-	selBlurStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("238")).MaxWidth(width).Inline(true)
+	selFocusedStyle := pal.TreeFocus.MaxWidth(width).Inline(true)
+	selBlurStyle := pal.TreeSelected.MaxWidth(width).Inline(true)
+	copyStyle := pal.CopyHighlight.MaxWidth(width).Inline(true)
 	normalStyle := lipgloss.NewStyle().MaxWidth(width).Inline(true)
-	markerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	markerStyle := pal.TreeMarker
+
+	var copyPrefix []int
+	if copyActive {
+		if sel, ok := p.Selected(); ok && len(sel.IndexPath) > 0 {
+			endIdx := len(sel.IndexPath) - copyLevel
+			if endIdx < 0 {
+				endIdx = 0
+			}
+			copyPrefix = sel.IndexPath[:endIdx]
+		}
+	}
 
 	lines := make([]string, 0, height)
 	for i := p.Offset; i < end; i++ {
@@ -362,7 +435,10 @@ func (p *TreePane) Render(width, height int, focused bool) string {
 		lineText := fmt.Sprintf("%s%s%s", indent, marker, row.Label)
 		lineText = truncatePlain(lineText, width)
 
+		inCopy := copyActive && hasIndexPrefix(row.IndexPath, copyPrefix)
 		switch {
+		case inCopy:
+			lines = append(lines, copyStyle.Render(padRightPlain(lineText, width)))
 		case i == p.Cursor && focused:
 			lines = append(lines, selFocusedStyle.Render(padRightPlain(lineText, width)))
 		case i == p.Cursor:
@@ -385,4 +461,19 @@ func (p *TreePane) Render(width, height int, focused bool) string {
 		lines = append(lines, "")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func hasIndexPrefix(indices, prefix []int) bool {
+	if len(prefix) == 0 {
+		return true
+	}
+	if len(indices) < len(prefix) {
+		return false
+	}
+	for i := range prefix {
+		if indices[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
 }

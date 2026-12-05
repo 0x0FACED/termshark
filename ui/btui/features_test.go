@@ -5,12 +5,15 @@ package btui
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/0x0FACED/termshark/v2/configs/profiles"
 	"github.com/0x0FACED/termshark/v2/pkg/fields"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
@@ -141,6 +144,61 @@ func TestFilterBarCompletionStaleGuardAndSubmit(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.Equal(t, PaneFilter, m.ActivePane)
 	require.Contains(t, m.ErrorText, "Invalid filter: badfilter")
+}
+
+func TestFilterDropdownScrollMouseRecentsAndOperators(t *testing.T) {
+	setupIsolatedXDG(t)
+	require.NoError(t, profiles.SetConfErr("main.recent-filters", []string{"tcp.port == 443", "dns"}))
+
+	var items []string
+	for i := 0; i < 16; i++ {
+		items = append(items, "tcp.opt_"+string(rune('a'+i)))
+	}
+	m := NewModel(context.Background(), RunOptions{
+		SourceLabel: "drop.pcap",
+		Completer:   fakeCompleter{items: items},
+		Validator:   &fakeValidator{results: map[string]bool{}},
+	})
+	defer m.Close()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Empty filter + Down -> opens Recent Filters dropdown.
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, []string{"tcp.port == 443", "dns"}, m.Filter.Completions)
+	require.Equal(t, []string{"RECENT", "RECENT"}, m.Filter.CompHints)
+
+	// Clear, type "tcp.", load 16 suggestions -> dropdown scrolls cleanly & mouse click accepts item.
+	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	for _, r := range "tcp." {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	deb := m.Filter.HandleDebounce(filterDebounceMsg{gen: m.Filter.Gen, text: m.Filter.Text})
+	for _, sc := range deb().(tea.BatchMsg) {
+		if sc != nil {
+			m.Update(sc())
+		}
+	}
+	require.Len(t, m.Filter.Completions, 16)
+
+	// Navigate past 10 visible items -> CompOffset scrolls down.
+	for i := 0; i < 12; i++ {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	require.Equal(t, 11, m.Filter.CompIdx)
+	require.Greater(t, m.Filter.CompOffset, 0)
+
+	// Mouse click on row 0 inside dropdown accepts Completions[CompOffset].
+	rect := m.Filter.DropdownRect(100, 30)
+	expected := m.Filter.Completions[m.Filter.CompOffset]
+	m.Update(tea.MouseClickMsg{X: rect.X + 2, Y: rect.Y + 1, Button: tea.MouseLeft})
+	require.Equal(t, expected, m.Filter.Text)
+
+	// Trailing space + Down offers operators ("OP").
+	m.Update(tea.KeyPressMsg{Code: ' ', Text: " "})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Contains(t, m.Filter.Completions, "==")
+	require.Contains(t, m.Filter.CompHints, "OP")
 }
 
 func TestSortingPreservesPacketIdentityAndDetailsSync(t *testing.T) {
@@ -291,4 +349,337 @@ func TestSearchTargetsListTreeAndHex(t *testing.T) {
 	require.Equal(t, 1, m.Table.Selected)
 	require.Equal(t, PaneHex, m.ActivePane)
 	require.Equal(t, 1, m.Hex.Cursor)
+}
+
+func newUITestModel(t *testing.T) *Model {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+	return NewModel(context.Background(), RunOptions{
+		SourceLabel: "test.pcap",
+		DarkMode:    true,
+	})
+}
+
+func TestFilterDropdownLineWidthsAndOverlayAlignment(t *testing.T) {
+	w, h := 90, 26
+	fb := NewFilterBar("", nil, nil)
+	fb.Text = "ip."
+	fb.Cursor = len(fb.Text)
+	fb.Completions = []string{
+		"ip.geoip.lon", "ip.geoip.org", "ip.geoip.src_asnum", "ip.geoip.src_city",
+		"ip.geoip.src_country", "ip.geoip.src_country_iso", "ip.geoip.src_lat",
+		"ip.geoip.src_lon", "ip.geoip.src_org", "ip.geoip.src_summary",
+		"ip.addr", "ip.dst",
+	}
+	fb.CompHints = []string{
+		"FLOAT", "STRING", "UINT32", "STRING",
+		"STRING", "STRING", "FLOAT",
+		"FLOAT", "STRING", "STRING",
+		"IPv4", "IPv4",
+	}
+	fb.CompIdx = 0
+
+	rect := fb.DropdownRect(w, h)
+	popup := fb.RenderDropdown(w, h, DefaultTheme(true))
+	require.Contains(t, popup, "FLOAT")
+	require.Contains(t, popup, "Suggestions (1/12)")
+
+	pLines := strings.Split(popup, "\n")
+	require.Equal(t, rect.H, len(pLines))
+	for i, line := range pLines {
+		require.Equal(t, rect.W, lipgloss.Width(line), "dropdown line %d width mismatch", i)
+	}
+
+	m := newUITestModel(t)
+	m.Width = w
+	m.Height = h
+	m.ActivePane = PaneFilter
+	m.Filter = fb
+
+	view := m.View().Content
+	vLines := strings.Split(view, "\n")
+	require.Equal(t, h, len(vLines))
+	for i, line := range vLines {
+		require.Equal(t, w, lipgloss.Width(line), "composited view line %d width mismatch", i)
+	}
+}
+
+func TestQuitConfirmationAndVimImmediateQuit(t *testing.T) {
+	// q opens Quit confirmation modal; Cancel/Esc keeps running; Enter on Ok quits.
+	m := newUITestModel(t)
+	m.psmlLoading = false
+	_, _ = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	require.Equal(t, ModalConfirm, m.Modal)
+	require.Equal(t, "Quit", m.Confirm.Title)
+	require.Equal(t, "Do you want to quit?", m.Confirm.Message)
+	require.Equal(t, []string{"Ok", "Cancel"}, m.Confirm.Buttons)
+	require.Equal(t, 0, m.Confirm.Selected)
+
+	// Move to Cancel -> press Enter -> closes modal and stays running.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	require.Equal(t, 1, m.Confirm.Selected)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, ModalNone, m.Modal)
+
+	// Q also opens Quit confirmation modal; Enter confirms Ok -> tea.Quit.
+	m.Update(tea.KeyPressMsg{Code: 'Q', Text: "Q"})
+	require.Equal(t, ModalConfirm, m.Modal)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+	_, isQuit := cmd().(tea.QuitMsg)
+	require.True(t, isQuit)
+
+	// :q opens Quit confirmation modal instead of quitting directly.
+	m2 := newUITestModel(t)
+	m2.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "q" {
+		m2.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, ModalConfirm, m2.Modal)
+	require.Equal(t, "Do you want to quit?", m2.Confirm.Message)
+
+	// :q! quits immediately without modal.
+	m2.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m2.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "q!" {
+		m2.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd = m2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+	_, isQuit = cmd().(tea.QuitMsg)
+	require.True(t, isQuit)
+
+	// ZZ quits immediately without modal.
+	m3 := newUITestModel(t)
+	m3.Update(tea.KeyPressMsg{Code: 'Z', Text: "Z"})
+	require.Equal(t, ModalNone, m3.Modal)
+	_, cmd = m3.Update(tea.KeyPressMsg{Code: 'Z', Text: "Z"})
+	require.NotNil(t, cmd)
+	_, isQuit = cmd().(tea.QuitMsg)
+	require.True(t, isQuit)
+}
+
+func TestCommandPalettePopupFilteringAndExecution(t *testing.T) {
+	m := newUITestModel(t)
+	m.Width = 100
+	m.Height = 30
+
+	// Opening `:` renders floating Command Palette with descriptions without shifting pane layout.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	require.True(t, m.Minibuffer.Open)
+	require.NotEmpty(t, m.Minibuffer.Completions)
+	require.Equal(t, len(m.Minibuffer.Completions), len(m.Minibuffer.CompDescs))
+
+	view := m.View().Content
+	require.Contains(t, view, "Command Palette")
+	require.Contains(t, view, "Configure visible packet list columns")
+
+	// Navigating Down selects index 0, and Up from index 0 wraps around to the last item.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, 0, m.Minibuffer.CompIdx)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	require.Equal(t, len(m.Minibuffer.Completions)-1, m.Minibuffer.CompIdx)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	require.Equal(t, 0, m.Minibuffer.CompIdx)
+	m.Update(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}) // 1
+	m.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}) // 0
+	m.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}) // wraps back to last
+	require.Equal(t, len(m.Minibuffer.Completions)-1, m.Minibuffer.CompIdx)
+
+	// Exact cell width on every line of the rendered palette and composited view.
+	palRect := m.Minibuffer.PaletteRect(m.Width, m.Height)
+	palBox := m.Minibuffer.RenderPalette(m.Width, m.Height, m.Theme)
+	for i, line := range strings.Split(palBox, "\n") {
+		require.Equal(t, palRect.W, lipgloss.Width(line), "palette line %d width mismatch", i)
+	}
+	for i, line := range strings.Split(view, "\n") {
+		require.Equal(t, m.Width, lipgloss.Width(line), "palette view line %d width mismatch", i)
+	}
+
+	// Filtering `th` matches `theme`, and selecting a command needing args advances to argument palette.
+	m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	require.Contains(t, m.Minibuffer.Completions, "theme")
+	m.Update(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
+	require.Equal(t, 0, m.Minibuffer.CompIdx)
+	require.Equal(t, "theme", m.Minibuffer.Completions[0])
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.True(t, m.Minibuffer.Open)
+	require.Equal(t, "theme ", m.Minibuffer.Text)
+	require.NotEmpty(t, m.Minibuffer.Completions)
+	require.Contains(t, m.View().Content, "Arguments (")
+}
+
+func TestSuppressTSharkErrorsHidesTransientPdmlBanner(t *testing.T) {
+	setupIsolatedXDG(t)
+	m := NewModel(context.Background(), RunOptions{
+		SourceLabel: "live.pcap",
+		DarkMode:    true,
+	})
+	defer m.Close()
+
+	// Default suppress-tshark-errors=true suppresses transient PDML errors (e.g. exit status 14 on growing live pcaps).
+	m.handleLoaderEvent(loaderEventMsg{
+		kind: eventError,
+		code: pcap.PdmlCode,
+		err:  pcap.CommandError{Command: "tshark -T pdml", Stderr: "Running as user \"root\""},
+	})
+	require.Empty(t, m.ErrorText)
+	require.Equal(t, "Error loading PDML details.", m.Tree.Message)
+
+	// Interface errors (IfaceCode) always surface so capture permission/device errors are visible.
+	m.handleLoaderEvent(loaderEventMsg{
+		kind: eventError,
+		code: pcap.IfaceCode,
+		err:  pcap.CommandError{Command: "dumpcap -i wlan0", Stderr: "No such device"},
+	})
+	require.Contains(t, m.ErrorText, "dumpcap -i wlan0")
+
+	// With suppress-tshark-errors=false, PDML errors also surface in ErrorText.
+	m.ErrorText = ""
+	require.NoError(t, profiles.SetConfErr("main.suppress-tshark-errors", false))
+	m.handleLoaderEvent(loaderEventMsg{
+		kind: eventError,
+		code: pcap.PdmlCode,
+		err:  pcap.CommandError{Command: "tshark -T pdml", Stderr: "short read"},
+	})
+	require.Contains(t, m.ErrorText, "tshark -T pdml")
+}
+
+func TestFooterShowsAutoscrollStateAndToggleKey(t *testing.T) {
+	setupIsolatedXDG(t)
+	m := NewModel(context.Background(), RunOptions{
+		IfaceSources: []pcap.IPacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
+		AutoScroll:   true,
+		DarkMode:     true,
+	})
+	defer m.Close()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	require.Contains(t, m.View().Content, "a: Autoscroll: on")
+
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	require.False(t, m.Table.AutoScroll)
+	require.Contains(t, m.View().Content, "a: Autoscroll: off")
+}
+
+func TestSetCopyCommandPresetsAndOsc52(t *testing.T) {
+	setupIsolatedXDG(t)
+	m := NewModel(context.Background(), RunOptions{
+		SourceLabel: "clip.pcap",
+		DarkMode:    true,
+	})
+	defer m.Close()
+
+	// Palette suggests copy-command presets under `:set copy-command `.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "set copy-command " {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	require.Contains(t, m.Minibuffer.Completions, "wl-copy")
+	require.Contains(t, m.Minibuffer.Completions, "osc52")
+	require.Contains(t, m.Minibuffer.Completions, "auto")
+
+	// `:set copy-command wl-copy` saves ["wl-copy"].
+	for _, r := range "wl-copy" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, []string{"wl-copy"}, profiles.ConfStringSlice("main.copy-command", nil))
+
+	// `:set copy-command xsel -i -p` saves custom multi-arg command.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "set copy-command xsel -i -p" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, []string{"xsel", "-i", "-p"}, profiles.ConfStringSlice("main.copy-command", nil))
+
+	// `:set copy-command osc52` uses Bubble Tea OSC52 command in Copy Mode.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "set copy-command osc52" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cmd := m.executeCopyChoiceCmd(CopyChoice{Name: "Row", Value: "hello"})
+	require.NotNil(t, cmd)
+
+	// `:set copy-command auto` clears explicit override.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "set copy-command auto" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Empty(t, profiles.ConfStringSlice("main.copy-command", nil))
+	require.Contains(t, m.StatusText, "auto")
+}
+
+func TestCopyModeVisualLineRangeSelectionInPacketList(t *testing.T) {
+	setupIsolatedXDG(t)
+
+	var copiedPayload string
+	m := NewModel(context.Background(), RunOptions{
+		SourceLabel: "range.pcap",
+		DarkMode:    true,
+		CopyExec: func(_ context.Context, _ []string, payload string, _ time.Duration) error {
+			copiedPayload = payload
+			return nil
+		},
+	})
+	m.Loader = nil
+	defer m.Close()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.Table = PacketTable{
+		Headers:   []string{"No.", "Info"},
+		Rows:      [][]string{{"1", "One"}, {"2", "Two"}, {"3", "Three"}, {"4", "Four"}},
+		FrameNums: []int{10, 20, 30, 40},
+		Selected:  1,
+		SortCol:   -1,
+	}
+
+	// Start Copy Mode on row 1 ("Two"), extend down twice to select rows 1..3 (3 packets).
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	require.True(t, m.CopyMode.Active)
+	require.Equal(t, 1, m.CopyMode.Anchor)
+
+	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	lo, hi, all := m.listCopyRange()
+	require.False(t, all)
+	require.Equal(t, 1, lo)
+	require.Equal(t, 3, hi)
+	require.Contains(t, m.View().Content, "[COPY:3 rows]")
+
+	// Swap anchor with 'o', extend up by 1 to select rows 0..3? Wait: cursor was at 3, anchor at 1 -> swap puts cursor at 1, anchor at 3; moving k selects 0..3 -> j returns 1..3.
+	m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	require.Equal(t, 3, m.CopyMode.Anchor)
+	require.Equal(t, 1, m.Table.Selected)
+	m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"}) // selects rows 2..3 (exactly 2 packets: Three & Four)
+	lo, hi, all = m.listCopyRange()
+	require.False(t, all)
+	require.Equal(t, 2, lo)
+	require.Equal(t, 3, hi)
+
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+	m.Update(cmd())
+	require.Equal(t, "3\tThree\n4\tFour", copiedPayload)
+	require.False(t, m.CopyMode.Active)
+
+	// Clicking row in Copy Mode updates end of range without losing anchor; 'a' toggles ALL.
+	m.Table.Selected = 0
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_, _, all = m.listCopyRange()
+	require.True(t, all)
+	require.Contains(t, m.View().Content, "[COPY:ALL 4]")
+
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_, _, all = m.listCopyRange()
+	require.False(t, all)
 }

@@ -6,10 +6,16 @@ set -e
 PCAP=$(mktemp -u /tmp/testXXXX.pcap)
 FIFO=$(mktemp -u /tmp/fifoXXXX)
 
+TMP_XDG=$(mktemp -d /tmp/termshark-test-xdg.XXXXXX)
+export HOME="${TMP_XDG}"
+export XDG_CONFIG_HOME="${TMP_XDG}/config"
+export XDG_CACHE_HOME="${TMP_XDG}/cache"
+export XDG_DATA_HOME="${TMP_XDG}/data"
+
 cleanup() {
     set +e
-    rm "${PCAP}"
-    rm "${FIFO}"
+    rm -f "${PCAP}" "${FIFO}"
+    rm -rf "${TMP_XDG}"
     true
 }
 
@@ -86,7 +92,16 @@ rm "${FIFO}"
 cat version.go | grep -o -E "v[0-9]+\.[0-9]+(\.[0-9]+)?" | \
     xargs -i bash -c "script -q -e -c \"$TS -v\" | grep {}"
 
-echo Running termshark UI tests.
+echo Running termshark PTY integration tests.
+go test -tags=tshark -count=1 -timeout=90s ./cmd/termshark
+
+if ! command -v socat >/dev/null 2>&1; then
+    echo "socat not found; skipping legacy socat UI smoke checks."
+    echo Tests were successful.
+    exit 0
+fi
+
+echo Running termshark UI smoke tests via socat.
 
 in_tty() {
     ARGS=$@    # make into one token
@@ -94,16 +109,13 @@ in_tty() {
 }
 
 wait_for_load() {
-    rm ~/.cache/termshark/termshark.log > /dev/null 2>&1
-    tail -F ~/.cache/termshark/termshark.log 2> /dev/null | while [ 1 ] ; do read ; echo Log: $REPLY 1>&2 ; grep "Load operation complete" <<<$REPLY && break ; done
+    rm "${XDG_CACHE_HOME}/termshark/termshark.log" > /dev/null 2>&1
+    tail -F "${XDG_CACHE_HOME}/termshark/termshark.log" 2> /dev/null | while [ 1 ] ; do read ; echo Log: $REPLY 1>&2 ; grep "Ready (" <<<$REPLY && break ; done
 }
 
 echo UI test 1
 # Load a pcap, quit
-{ wait_for_load ; sleep 0.5s ; echo q ; sleep 0.5s ; echo ; } | in_tty $TS -r "${PCAP}" > /dev/null
-
-echo Tests disabled for now until I understand whats going on with Travis...
-exit 0
+{ sleep 1s ; printf 'q' ; } | in_tty $TS -r "${PCAP}" > /dev/null
 
 echo UI test 2
 # Run with stdout not a tty, but disable the pass-thru to tshark

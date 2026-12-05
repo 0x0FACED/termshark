@@ -19,6 +19,7 @@ type ConfigWatcher struct {
 	watcher   *fsnotify.Watcher
 	change    chan struct{}
 	closech   chan struct{}
+	closeOnce sync.Once
 	closeWait sync.WaitGroup
 }
 
@@ -57,8 +58,15 @@ func newForPath(cfgPath string) (*ConfigWatcher, error) {
 	Loop:
 		for {
 			select {
-			case <-watcher.Events:
-				res.change <- struct{}{}
+			case _, ok := <-watcher.Events:
+				if !ok {
+					break Loop
+				}
+				select {
+				case res.change <- struct{}{}:
+				case <-closech:
+					break Loop
+				}
 
 			case err := <-watcher.Errors:
 				log.Debugf("Error from config watcher: %v", err)
@@ -73,20 +81,10 @@ func newForPath(cfgPath string) (*ConfigWatcher, error) {
 }
 
 func (c *ConfigWatcher) Close() {
-	// drain the change channel to ensure the goroutine above can process the close. This
-	// is safe because I know, at this point, there are no other readers because termshark
-	// has exited its select loop.
-	termshark.TrackedGo(func() {
-		// This might block because the goroutine above might not be blocked sending
-		// to c.change. But then that means the goroutine's for loop above will terminate,
-		// c.change will be closed, and then this goroutine will end. If the above
-		// goroutine is blocked sending to c.change, then this will drain that value,
-		// and again the goroutine above will end.
-		<-c.change
-	}, Goroutinewg)
-
-	c.closech <- struct{}{}
-	c.closeWait.Wait()
+	c.closeOnce.Do(func() {
+		close(c.closech)
+		c.closeWait.Wait()
+	})
 }
 
 func (c *ConfigWatcher) ConfigChanged() <-chan struct{} {

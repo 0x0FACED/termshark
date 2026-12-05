@@ -4,6 +4,7 @@
 package btui
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -368,6 +369,25 @@ func (v *StreamView) HandleKey(msg tea.KeyPressMsg, viewHeight int) StreamAction
 	return StreamAction{}
 }
 
+func (v *StreamView) chunkLineCount(ch streams.IChunk) int {
+	data := ch.StreamData()
+	switch v.Format {
+	case StreamHex:
+		if len(data) == 0 {
+			return 1
+		}
+		return (len(data) + 15) / 16
+	case StreamRaw:
+		return 1
+	default:
+		trimmed := bytes.TrimRight(data, "\n")
+		if len(trimmed) == 0 {
+			return 1
+		}
+		return bytes.Count(trimmed, []byte{'\n'}) + 1
+	}
+}
+
 func (v *StreamView) formatChunkLines(ch streams.IChunk) []string {
 	var body string
 	switch v.Format {
@@ -405,7 +425,8 @@ func (v *StreamView) Render(width, height int) string {
 		v.ClientPkts, v.ClientBytes, v.ServerPkts, v.ServerBytes, v.Turns, status)
 	summaryStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("252")).Background(lipgloss.Color("236")).MaxWidth(width).Inline(true)
 
-	lines := []string{summaryStyle.Render(padRightPlain(summaryLine, width))}
+	lines := make([]string, 0, height)
+	lines = append(lines, summaryStyle.Render(padRightPlain(summaryLine, width)))
 	bodyH := max(1, height-1)
 
 	items := v.visibleChunks()
@@ -422,29 +443,64 @@ func (v *StreamView) Render(width, height int) string {
 		v.SelectedChunk = len(items) - 1
 	}
 
+	// Pass 1: count virtual lines per chunk without formatting/styling offscreen chunks.
+	totalLines := 0
+	selStartLine, selEndLine := 0, 0
+	for ci, item := range items {
+		cnt := v.chunkLineCount(item.Chunk)
+		if ci == v.SelectedChunk {
+			selStartLine = totalLines
+			selEndLine = totalLines + cnt - 1
+		}
+		totalLines += cnt
+	}
+
+	if selStartLine < v.OffsetLine {
+		v.OffsetLine = selStartLine
+	}
+	if selEndLine >= v.OffsetLine+bodyH {
+		v.OffsetLine = selEndLine - bodyH + 1
+	}
+	maxOff := max(0, totalLines-bodyH)
+	if v.OffsetLine > maxOff {
+		v.OffsetLine = maxOff
+	}
+	if v.OffsetLine < 0 {
+		v.OffsetLine = 0
+	}
+
+	viewStart := v.OffsetLine
+	viewEnd := min(totalLines, v.OffsetLine+bodyH)
+
 	clientStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
 	serverStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("212"))
 	selectedStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("39")).MaxWidth(width).Inline(true)
 
-	type renderedLine struct {
-		chunkPos int
-		text     string
-	}
-	var allLines []renderedLine
-	selStartLine, selEndLine := 0, 0
-
+	// Pass 2: format and style only chunks intersecting [viewStart, viewEnd).
+	curLine := 0
 	for ci, item := range items {
+		cnt := v.chunkLineCount(item.Chunk)
+		chunkEnd := curLine + cnt
+		if chunkEnd <= viewStart {
+			curLine = chunkEnd
+			continue
+		}
+		if curLine >= viewEnd {
+			break
+		}
+
 		dirTag := "C>"
 		st := clientStyle
 		if item.Chunk.Direction() == streams.Server {
 			dirTag = "S<"
 			st = serverStyle
 		}
-		if ci == v.SelectedChunk {
-			selStartLine = len(allLines)
-		}
 		rawLines := v.formatChunkLines(item.Chunk)
 		for li, rl := range rawLines {
+			absLine := curLine + li
+			if absLine < viewStart || absLine >= viewEnd {
+				continue
+			}
 			prefix := "   "
 			if li == 0 {
 				prefix = dirTag + " "
@@ -455,31 +511,11 @@ func (v *StreamView) Render(width, height int) string {
 			} else {
 				txt = st.Render(txt)
 			}
-			allLines = append(allLines, renderedLine{chunkPos: ci, text: txt})
+			lines = append(lines, txt)
 		}
-		if ci == v.SelectedChunk {
-			selEndLine = len(allLines) - 1
-		}
+		curLine = chunkEnd
 	}
 
-	if selStartLine < v.OffsetLine {
-		v.OffsetLine = selStartLine
-	}
-	if selEndLine >= v.OffsetLine+bodyH {
-		v.OffsetLine = selEndLine - bodyH + 1
-	}
-	maxOff := max(0, len(allLines)-bodyH)
-	if v.OffsetLine > maxOff {
-		v.OffsetLine = maxOff
-	}
-	if v.OffsetLine < 0 {
-		v.OffsetLine = 0
-	}
-
-	end := min(len(allLines), v.OffsetLine+bodyH)
-	for i := v.OffsetLine; i < end; i++ {
-		lines = append(lines, allLines[i].text)
-	}
 	for len(lines) < height {
 		lines = append(lines, "")
 	}

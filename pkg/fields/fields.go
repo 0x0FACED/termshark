@@ -150,6 +150,7 @@ func init() {
 }
 
 type TSharkFields struct {
+	mu   sync.Mutex
 	once sync.Once
 	ser  *FieldsAndProtos
 }
@@ -173,6 +174,12 @@ func DeleteCachedFields() error {
 // Can be run asynchronously.
 // This ought to use interfaces to make it testable.
 func (w *TSharkFields) Init() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ser != nil {
+		return nil
+	}
+
 	if tsharkPath, pathErr := termshark.DirOfPathCommand(termshark.TSharkBin()); pathErr == nil {
 		newer, err := termshark.FileNewerThan(termshark.CacheFile("tsharkfieldsv3.gob.gz"), tsharkPath)
 		if err == nil && newer {
@@ -298,7 +305,10 @@ func dedup(s []string) []string {
 }
 
 func (t *TSharkFields) LookupField(name string) (bool, Field) {
-	fields := strings.Split(name, ".")
+	if t.ser == nil || t.ser.Fields == nil {
+		return false, Field{}
+	}
+	fields := strings.SplitN(name, ".", 2)
 
 	cur := t.ser.Fields.(map[string]interface{})
 	for i := 0; i < len(fields); i++ {
@@ -325,6 +335,59 @@ func (t *TSharkFields) LookupField(name string) (bool, Field) {
 	}
 
 	return false, Field{}
+}
+
+// LookupTypeLabel returns a short display label for a Wireshark field or protocol name.
+func (t *TSharkFields) LookupTypeLabel(name string) string {
+	if t.ser == nil {
+		return ""
+	}
+	if _, ok := t.ser.Protocols[name]; ok {
+		return "PROTO"
+	}
+	if ok, fld := t.LookupField(name); ok {
+		return fieldTypeLabel(fld.Type)
+	}
+	return ""
+}
+
+func fieldTypeLabel(ft FieldType) string {
+	switch ft {
+	case FT_PROTOCOL:
+		return "PROTO"
+	case FT_BOOLEAN:
+		return "BOOL"
+	case FT_UINT8:
+		return "UINT8"
+	case FT_UINT16:
+		return "UINT16"
+	case FT_UINT24:
+		return "UINT24"
+	case FT_UINT32:
+		return "UINT32"
+	case FT_UINT64:
+		return "UINT64"
+	case FT_INT8, FT_INT16, FT_INT24, FT_INT32, FT_INT64:
+		return "INT"
+	case FT_FLOAT, FT_DOUBLE:
+		return "FLOAT"
+	case FT_STRING, FT_STRINGZ, FT_UINT_STRING, FT_STRINGZPAD:
+		return "STRING"
+	case FT_IPv4:
+		return "IPv4"
+	case FT_IPv6:
+		return "IPv6"
+	case FT_ETHER:
+		return "MAC"
+	case FT_BYTES, FT_UINT_BYTES:
+		return "BYTES"
+	case FT_ABSOLUTE_TIME, FT_RELATIVE_TIME:
+		return "TIME"
+	case FT_FRAMENUM:
+		return "FRAME"
+	default:
+		return ""
+	}
 }
 
 func (t *TSharkFields) Completions(prefix string, cb IPrefixCompleterCallback) {
