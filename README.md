@@ -1,37 +1,63 @@
-[twitter-follow-url]: https://twitter.com/intent/follow?screen_name=termshark
-[twitter-follow-img]: https://img.shields.io/twitter/follow/termshark.svg?style=social&label=Follow
-
 # Termshark
-A terminal user-interface for tshark, inspired by Wireshark.
 
-**V2.6 is out now! See the [ChangeLog](CHANGELOG.md#changelog).**
+[![CI](https://github.com/0x0FACED/termshark/actions/workflows/go.yml/badge.svg)](https://github.com/0x0FACED/termshark/actions/workflows/go.yml)
+[![Release](https://img.shields.io/github/v/release/0x0FACED/termshark)](https://github.com/0x0FACED/termshark/releases)
+[![License: MIT](https://img.shields.io/github/license/0x0FACED/termshark.svg?color=yellow)](LICENSE)
 
-![demo24](/../gh-pages/images/demo4.gif?raw=true)
+**Wireshark-style packet analysis right inside your terminal.**
 
-If you're debugging on a remote machine with a large pcap and no desire to scp it back to your desktop, termshark can help!
+Inspect `.pcap`/`.pcapng` files, sniff live network interfaces, filter traffic with Wireshark display filters, and follow TCP/UDP streams — locally or over SSH, without copying multi-gigabyte captures back to your desktop.
 
-## Features
+**v2.6.0 is out now!** Built around a modern **Bubble Tea v2** terminal UI with built-in color themes, an interactive interface picker, a floating Command Palette, and Vim-style visual packet copying. See the [Changelog](CHANGELOG.md) for everything new.
 
-- Read pcap files or sniff live interfaces (where tshark is permitted)
-- Filter pcaps or live captures using Wireshark's display filters
-- Reassemble and inspect TCP and UDP flows
-- View network conversations by protocol
-- Copy ranges of packets to the clipboard from the terminal
-- Written in Golang, compiles to a single executable on each platform - downloads available for Linux, macOS, BSD variants, Android (termux) and Windows
+---
 
-tshark has many more features that termshark doesn't expose yet! See [What's Next](docs/FAQ.md#whats-next).
+## Why Termshark?
+
+- **Built for remote servers & terminal workflows** — debug production traffic directly over SSH with full keyboard, Vim-motion, and mouse support.
+- **No manual interface guessing** — run `termshark` without arguments to pick a capture interface from a clean interactive list and jump straight into live capture.
+- **Real Wireshark filters with live autocomplete** — press `/` to write display filters (`http`, `dns`, `tcp.port == 443`) with field suggestions, type hints, and instant validation.
+- **Three synchronized views** — browse packets in the Packet List, inspect decoded layers in the Protocol Tree, and jump straight to raw bytes in the Hex/ASCII pane.
+- **Fast live capture UX** — follow incoming packets with **AutoScroll** (`a` to toggle on/off anytime) without falling behind or tripping over noisy mid-write errors.
+- **Deep inspection tools** — Follow Stream (`F`), Conversations (`V`), Capture Properties (`I`), packet search (`Ctrl+F`), and packet bookmarks (`m` / `'`).
+- **Effortless terminal clipboard** — press `y` to copy a single packet, an exact visual range (`j`/`k` or click), a protocol subtree, or raw bytes. Works out of the box with **Wayland (`wl-copy`)**, **X11 (`xclip`/`xsel`)**, **macOS (`pbcopy`)**, **Windows (`clip`)**, and **`osc52`** over SSH.
+- **Make it yours** — switch between built-in themes (`catppuccin`, `tokyo-night`, `gruvbox`, `nord`, `dracula`, `kanagawa`, `monokai`, `onedark`, `rose-pine`, `solarized`, `base16`), customize visible columns (`:columns`), or save configuration profiles (`:profile`).
+
+---
+
+## Requirements
+
+Termshark uses **`tshark`** (part of [Wireshark](https://www.wireshark.org/)) under the hood to capture and dissect packets. Make sure `tshark` is installed and available in your `PATH`:
+
+```bash
+# Ubuntu / Debian
+sudo apt install tshark
+
+# Fedora / RHEL
+sudo dnf install wireshark-cli
+
+# Arch Linux
+sudo pacman -S wireshark-cli
+
+# macOS (Homebrew)
+brew install wireshark
+```
+
+> **Tip:** To sniff live interfaces on Linux without `root`, configure non-root capture permissions when installing `tshark` (or add your user to the `wireshark` group).
+
+---
 
 ## Installation
 
 ### Linux and macOS (recommended)
 
-Install the latest release into `~/.local/bin` without `sudo` (verifies SHA-256 before unpacking):
+Install the latest release into `~/.local/bin` without `sudo` (automatically verifies SHA-256 checksums):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh
 ```
 
-To install a specific version or pre-release (for example `v2.6.0`) or choose a custom directory:
+Install a specific version (for example `v2.6.0`) or choose a custom install directory:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.6.0
@@ -40,10 +66,9 @@ curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.s
 
 ### Windows
 
-Windows builds are published as `.zip` archives on the [fork's GitHub Releases](https://github.com/0x0FACED/termshark/releases) (verified against `checksums.txt`):
+Download the `.zip` build from [GitHub Releases](https://github.com/0x0FACED/termshark/releases) (with SHA-256 verification against `checksums.txt`):
 
 ```powershell
-# PowerShell: download, verify SHA-256, and extract termshark.exe
 $ver = "2.6.0"
 $zip = "termshark_${ver}_windows_x64.zip"
 $base = "https://github.com/0x0FACED/termshark/releases/download/v${ver}"
@@ -55,7 +80,7 @@ if ($actual -ne $expected) { throw "SHA-256 mismatch" }
 Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\termshark" -Force
 ```
 
-Add `"$env:LOCALAPPDATA\Programs\termshark\termshark_${ver}_windows_x64"` (or move `termshark.exe` into a directory already on your `PATH`), and ensure [Wireshark](https://www.wireshark.org/download.html) (`tshark.exe`) is installed and on `PATH`.
+Add `"$env:LOCALAPPDATA\Programs\termshark\termshark_${ver}_windows_x64"` (or move `termshark.exe`) to your `PATH`, and make sure [Wireshark](https://www.wireshark.org/download.html) (`tshark.exe`) is on `PATH`.
 
 ### From Source (Go 1.26+)
 
@@ -63,50 +88,97 @@ Add `"$env:LOCALAPPDATA\Programs\termshark\termshark_${ver}_windows_x64"` (or mo
 go install github.com/0x0FACED/termshark/v2/cmd/termshark@latest
 ```
 
-Then add `~/go/bin/` to your `PATH`.
+Ensure `~/go/bin` is in your `PATH`.
 
-For all packet analysis, termshark depends on `tshark` from the Wireshark project. Make sure `tshark` is in your `PATH`.
+---
 
 ## Quick Start
 
-Inspect a local pcap:
-
 ```bash
-termshark -r test.pcap
+# Open the interactive interface picker and start a live capture
+termshark
+
+# Inspect an existing capture file
+termshark -r capture.pcap
+
+# Sniff on a specific interface with a capture filter
+termshark -i eth0 "port 443"
+
+# Open a capture with an initial Wireshark display filter
+termshark -r capture.pcap -Y "dns || http"
+
+# Pipe packets directly from tcpdump or another tool
+tcpdump -i eth0 -w - | termshark -r -
 ```
 
-Run `termshark` in a terminal to choose a capture interface. Use the arrow keys
-to move, Enter to start capture, or Esc to cancel.
+Run `termshark -h` for all command-line flags. Need the classic frontend? Start with `termshark --ui=gowid`.
 
-Capture ping packets on interface ```eth0```:
+---
 
-```bash
-termshark -i eth0 icmp
-```
+## Essential Shortcuts & Commands
 
-Run ```termshark -h``` for options.
+Press **`?`** anytime inside Termshark for the full interactive cheat sheet.
 
-## Downloads
+### Navigation & Panes
 
-Download tagged builds from the [fork's GitHub Releases](https://github.com/0x0FACED/termshark/releases). See [CI on `master`](https://github.com/0x0FACED/termshark/actions/workflows/go.yml) for build and test status.
+| Key | Action |
+| --- | --- |
+| `Tab` or `1` / `2` / `3` | Switch between Packet List, Protocol Tree, and Hex panes |
+| `j` / `k` / `↑` / `↓` | Move selection (`gg` / `G` for top / bottom, `:<num>` for row) |
+| `\|` / `\` | Cycle through 3 pane layouts / zoom active pane |
+| `+`/`-` and `<`/`>` | Resize pane splits (`Ctrl+w =` resets layout) |
+| `m<a-z>` / `'<a-z>` | Set / jump to packet marks (`''` jumps back) |
+| `q` / `ZZ` | Quit (`q` asks for confirmation; `ZZ` quits immediately) |
+
+### Capture, Filtering & Analysis
+
+| Key | Action |
+| --- | --- |
+| `/` | Focus display filter bar (autocomplete + type hints) |
+| `Ctrl+F`, then `n` / `N` | Search across Packet List, Protocol Tree, or Hex bytes |
+| `a` | Toggle **AutoScroll** on/off during live capture |
+| `x` / `c` / `R` | Stop / clear / restart live capture |
+| `F` | **Follow Stream** (TCP/UDP payload in ASCII, Hex, or Raw) |
+| `V` | **Conversations** (IP/TCP/UDP/Ethernet stats & quick filters) |
+| `I` | **Capture Info** (`capinfos` summary) |
+
+### Copying Packets (`y`)
+
+Press **`y`** in any pane to enter Copy Mode, then press **`Enter`** (or **`Ctrl+C`**) to copy:
+
+- **Packet List:** press `j`/`k` (or click a row) to select an exact range of packets (`1..N`), `o`/`v` to flip the selection anchor, or `a` to select all loaded rows.
+- **Protocol Tree / Hex:** use `←` / `→` to widen or narrow the selected field/layer/bytes.
+- **Clipboard backend:** auto-detected (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `clip`), or switch anytime via `:set copy-command <auto|wl-copy|xclip|xsel|osc52>`.
+
+### Command Palette (`:`)
+
+Press **`:`** to open the floating Command Palette with completions and descriptions:
+
+- `:theme <name>` / `:set dark-mode <on|off>` — switch color theme (`catppuccin`, `tokyo-night`, `gruvbox`, `nord`, `dracula`, `kanagawa`, `monokai`, `onedark`, `rose-pine`, `solarized`, `base16`, `default`)
+- `:set auto-scroll <on|off>` / `:set packet-colors <on|off>` — toggle live autoscroll or Wireshark row colors
+- `:set copy-command <preset|cmd>` — choose clipboard backend (`auto`, `wl-copy`, `xclip`, `xsel`, `osc52`, or custom command)
+- `:columns` — customize visible Packet List columns
+- `:profile <use|create|delete|link>` — manage Termshark profiles
+- `:load <path>` / `:recents` — open another capture file
+- `:wormhole` — send the current pcap securely via `magic-wormhole`
+- `:help [topic]` — view help (`ui`, `vim`, `cmdline`, `set`, `map`, `copy`)
+
+---
 
 ## Documentation
 
-See the [termshark user guide](docs/UserGuide.md), and my best guess at some [FAQs](docs/FAQ.md). For a summary of updates, see the [ChangeLog](CHANGELOG.md#changelog).
+- [User Guide](docs/UserGuide.md)
+- [FAQ](docs/FAQ.md)
+- [Changelog](CHANGELOG.md)
+- [Downloads & Checksums](https://github.com/0x0FACED/termshark/releases)
 
-## Dependencies
+---
 
-Termshark depends on these open-source packages:
+## Upstream & Contributors
 
-- [tshark](https://www.wireshark.org/docs/man-pages/tshark.html) - command-line network protocol analyzer, part of [Wireshark](https://wireshark.org)
-- [tcell](https://github.com/gdamore/tcell) - a cell based terminal handling package, inspired by termbox
-- [gowid](https://github.com/gcla/gowid) - compositional terminal UI widgets, inspired by [urwid](http://urwid.org), built on [tcell](https://github.com/gdamore/tcell)
+Termshark was originally created by **Graham Clark** ([gcla/termshark](https://github.com/gcla/termshark)). This fork continues active development with the Bubble Tea v2 UI, new themes, live-capture optimizations, and modern clipboard workflows.
 
-Note that tshark is a run-time dependency, and must be in your ```PATH``` for termshark to function.  Version 1.10.2 or higher is required (approx 2013).
-
-## Contributors
-
-Thanks to everyone that's contributed ports, patches and effort!
+Thanks to everyone who has contributed code, packaging, ideas, and bug reports!
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
@@ -190,10 +262,8 @@ Thanks to everyone that's contributed ports, patches and effort!
 
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
-## Contact
+## Contact & License
 
-- The author - Graham Clark (grclark@gmail.com) [![Follow on Twitter][twitter-follow-img]][twitter-follow-url]
-
-## License
-
-[![License: MIT](https://img.shields.io/github/license/gcla/termshark.svg?color=yellow)](LICENSE)
+- Original author: Graham Clark (grclark@gmail.com)
+- Fork & releases: [0x0FACED/termshark](https://github.com/0x0FACED/termshark)
+- Licensed under the [MIT License](LICENSE)
