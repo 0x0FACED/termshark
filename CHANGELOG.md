@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-06
+
 ### Added
 
 - Bubble Tea v2 default frontend (`--ui=bubbletea` via `ui/btui`, with `--ui=gowid` retained as fallback) implementing the virtualized PSML packet list (with column sorting and preserved frame identity), interactive PDML protocol tree, hex/ASCII bytes pane with bidirectional cursor/layer synchronization, `/` display filter bar with `pkg/fields` completion and debounced async validation, `Ctrl+F` (`n`/`N`) search across List/Tree/Hex, live/FIFO/stdin capture management (`x`/`Ctrl+C`, `c`, `R`, `a`, `Ctrl+Z`, `TurnOffPipe()`), and analysis views for Capinfos (`I`), Conversations (`V` with protocol tabs, sorting, and filter actions), and Follow Stream (`F` with ASCII/Hex/Raw, Client/Server, packet jump, and filter-out).
