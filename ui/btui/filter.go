@@ -66,11 +66,11 @@ type FilterBar struct {
 	TokenStart  int
 	TokenEnd    int
 
-	Validator fields.IValidator
-	Completer fields.IPrefixCompleter
+	Validator fields.Validator
+	Completer fields.PrefixCompleter
 }
 
-func NewFilterBar(initial string, validator fields.IValidator, completer fields.IPrefixCompleter) FilterBar {
+func NewFilterBar(initial string, validator fields.Validator, completer fields.PrefixCompleter) FilterBar {
 	if validator == nil {
 		validator = &fields.DisplayFilterValidator{}
 	}
@@ -150,10 +150,10 @@ func (f *FilterBar) HandleDebounce(msg filterDebounceMsg) tea.Cmd {
 			return filterValidatedMsg{gen: gen, text: text, status: FilterValid}
 		}
 		resStatus := FilterInvalid
-		validator.SetValid(fields.ValidateCBFunc(func(string) { resStatus = FilterValid }))
-		validator.SetInvalid(fields.ValidateCBFunc(func(string) { resStatus = FilterInvalid }))
-		validator.SetEmpty(fields.ValidateCBFunc(func(string) { resStatus = FilterEmpty }))
-		validator.SetKilled(fields.ValidateCBFunc(func(string) { resStatus = FilterChecking }))
+		validator.SetValid(fields.ValidateCallbackFunc(func(string) { resStatus = FilterValid }))
+		validator.SetInvalid(fields.ValidateCallbackFunc(func(string) { resStatus = FilterInvalid }))
+		validator.SetEmpty(fields.ValidateCallbackFunc(func(string) { resStatus = FilterEmpty }))
+		validator.SetKilled(fields.ValidateCallbackFunc(func(string) { resStatus = FilterChecking }))
 		validator.Validate(text)
 		return filterValidatedMsg{gen: gen, text: text, status: resStatus}
 	}
@@ -183,7 +183,7 @@ func (f *FilterBar) HandleDebounce(msg filterDebounceMsg) tea.Cmd {
 	return tea.Batch(valCmd, compCmd)
 }
 
-func buildFilterSuggestions(completer fields.IPrefixCompleter, prefix string) ([]string, []string) {
+func buildFilterSuggestions(completer fields.PrefixCompleter, prefix string) ([]string, []string) {
 	var base []string
 	completer.Completions(prefix, fields.PrefixCompleterCallbackFunc(func(res []string) {
 		base = append(base, res...)

@@ -7,7 +7,6 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -118,14 +117,7 @@ func TestIfacePickerMouseAndCancel(t *testing.T) {
 func TestModelSeamlessTransitionFromIfacePickerToWorkspace(t *testing.T) {
 	setupIsolatedXDG(t)
 
-	var workers sync.WaitGroup
-	oldWG, oldOps := pcap.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, pcap.OpsChan = &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, pcap.OpsChan = oldWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	chosenCh := make(chan string, 1)
 	tmpOut := filepath.Join(t.TempDir(), "chosen.pcap")
@@ -134,6 +126,7 @@ func TestModelSeamlessTransitionFromIfacePickerToWorkspace(t *testing.T) {
 		DarkMode:         true,
 		AutoScroll:       true,
 		Cmds:             &liveMockLoaderCmds{},
+		Opts:             pcap.Options{Tracker: workers},
 		OpsChan:          opsCh,
 		OnInterfaceChosen: func(iface termshark.CaptureInterface) string {
 			chosenCh <- iface.Name

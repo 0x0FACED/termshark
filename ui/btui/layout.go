@@ -14,13 +14,14 @@ import (
 
 //======================================================================
 
-// LayoutMode selects one of termshark's three multi-pane arrangements.
+// LayoutMode selects one of termshark's four multi-pane arrangements.
 type LayoutMode int
 
 const (
 	LayoutMain LayoutMode = iota // List top, Tree middle, Hex bottom
 	LayoutAlt1                   // List left, Tree/Hex stacked right
 	LayoutAlt2                   // List top, Tree left / Hex right bottom
+	LayoutAlt3                   // List/Hex stacked left, Tree full-height right
 )
 
 func ParseLayoutMode(s string) LayoutMode {
@@ -29,6 +30,8 @@ func ParseLayoutMode(s string) LayoutMode {
 		return LayoutAlt1
 	case "altview2":
 		return LayoutAlt2
+	case "altview3":
+		return LayoutAlt3
 	default:
 		return LayoutMain
 	}
@@ -40,13 +43,15 @@ func (l LayoutMode) ConfigName() string {
 		return "altview1"
 	case LayoutAlt2:
 		return "altview2"
+	case LayoutAlt3:
+		return "altview3"
 	default:
 		return "mainview"
 	}
 }
 
 func (l LayoutMode) Next() LayoutMode {
-	return (l + 1) % 3
+	return (l + 1) % 4
 }
 
 // PaneRect represents an outer bounding box (including borders) in terminal cell coordinates.
@@ -76,7 +81,7 @@ func (r PaneRect) BodyHeight() int {
 type SplitOffsets struct {
 	MainListDelta int // adjusts top vs bottom or list vs tree
 	MainTreeDelta int // adjusts tree vs hex
-	SideColDelta  int // adjusts horizontal split in altview1 / altview2
+	SideColDelta  int // adjusts horizontal split in altview1 / altview2 / altview3
 }
 
 func (s *SplitOffsets) Reset() {
@@ -144,6 +149,22 @@ func ComputeLayout(totalW, bodyH, topY int, mode LayoutMode, zoomed bool, focuse
 			Hex:  PaneRect{X: treeW, Y: topY + listH, W: hexW, H: botH},
 		}
 
+	case LayoutAlt3:
+		// Left: List (top) + Hex (bottom), Right: Tree (full height)
+		leftW := totalW/2 + offs.SideColDelta
+		leftW = clampInt(leftW, 14, totalW-14)
+		rightW := totalW - leftW
+
+		listH := bodyH/2 + offs.MainListDelta
+		listH = clampInt(listH, 4, bodyH-4)
+		hexH := bodyH - listH
+
+		return LayoutGeometry{
+			List: PaneRect{X: 0, Y: topY, W: leftW, H: listH},
+			Hex:  PaneRect{X: 0, Y: topY + listH, W: leftW, H: hexH},
+			Tree: PaneRect{X: leftW, Y: topY, W: rightW, H: bodyH},
+		}
+
 	default:
 		// Vertical stack: List (top), Tree (middle), Hex (bottom)
 		listH := (bodyH*38)/100 + offs.MainListDelta
@@ -196,6 +217,9 @@ func RenderLayout(mode LayoutMode, zoomed bool, focused ActivePane, listBox, tre
 	case LayoutAlt2:
 		bottom := lipgloss.JoinHorizontal(lipgloss.Top, treeBox, hexBox)
 		return lipgloss.JoinVertical(lipgloss.Left, listBox, bottom)
+	case LayoutAlt3:
+		left := lipgloss.JoinVertical(lipgloss.Left, listBox, hexBox)
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, treeBox)
 	default:
 		return lipgloss.JoinVertical(lipgloss.Left, listBox, treeBox, hexBox)
 	}

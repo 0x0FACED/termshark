@@ -113,7 +113,7 @@ termshark -r capture.pcap -Y "dns || http"
 tcpdump -i eth0 -w - | termshark -r -
 ```
 
-Run `termshark -h` for all command-line flags. Need the classic frontend? Start with `termshark --ui=gowid`.
+Run `termshark -h` for all command-line flags.
 
 ---
 

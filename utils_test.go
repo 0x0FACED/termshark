@@ -7,6 +7,7 @@ package termshark
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/blang/semver"
@@ -15,45 +16,6 @@ import (
 )
 
 //======================================================================
-
-func TestApplyArgs(t *testing.T) {
-	cmd := []string{"echo", "something", "$3", "else", "$1", "$3"}
-	args := []string{"a1", "a2"}
-	eres := []string{"echo", "something", "$3", "else", "a1", "$3"}
-	res, total := ApplyArguments(cmd, args)
-	assert.Equal(t, eres, res)
-	assert.Equal(t, total, 1)
-
-	args = []string{"a1", "a2", "a3"}
-	eres = []string{"echo", "something", "a3", "else", "a1", "a3"}
-	res, total = ApplyArguments(cmd, args)
-	assert.Equal(t, eres, res)
-	assert.Equal(t, total, 3)
-}
-
-func TestArgConv(t *testing.T) {
-	var tests = []struct {
-		arg  string
-		flag string
-		val  string
-		res  bool
-	}{
-		{"--tshark-d=foo", "d", "foo", true},
-		{"--tshark-abc=foo", "", "", false},
-		{"--tshark-V=true", "V", "", true},
-		{"--tshark-V=false", "", "", false},
-		{"--ts-V=wow", "", "", false},
-	}
-
-	for _, test := range tests {
-		f, v, ok := ConvertArgToTShark(test.arg)
-		assert.Equal(t, test.res, ok)
-		if test.res {
-			assert.Equal(t, test.flag, f)
-			assert.Equal(t, test.val, v)
-		}
-	}
-}
 
 func TestVer1(t *testing.T) {
 	out1 := `TShark (Wireshark) 2.6.6 (Git v2.6.6 packaged as 2.6.6-1~ubuntu18.04.0)
@@ -167,6 +129,18 @@ func TestFolders(t *testing.T) {
 
 	val, err = TsharkSetting("Deliberately missing")
 	assert.Error(t, err)
+}
+
+func TestConfigAndCacheDirsRespectRuntimeXDGEnv(t *testing.T) {
+	cfgHome := filepath.Join(t.TempDir(), "cfg")
+	cacheHome := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+
+	assert.Equal(t, filepath.Join(cfgHome, "termshark"), ConfigDir())
+	assert.Equal(t, filepath.Join(cfgHome, "termshark", "termshark.toml"), ConfFile("termshark.toml"))
+	assert.Equal(t, filepath.Join(cacheHome, "termshark"), CacheDir())
+	assert.Equal(t, filepath.Join(cacheHome, "termshark", "termshark.log"), CacheFile("termshark.log"))
 }
 
 //======================================================================

@@ -8,7 +8,6 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -49,15 +48,15 @@ type mockLoaderCmds struct {
 	hexDump string
 }
 
-func (m *mockLoaderCmds) Iface([]string, string, string) pcap.IBasicCommand { return nil }
-func (m *mockLoaderCmds) Tail(string) pcap.ITailCommand                      { return nil }
-func (m *mockLoaderCmds) Psml(interface{}, string) pcap.IPcapCommand {
+func (m *mockLoaderCmds) Iface([]string, string, string) pcap.BasicCommand { return nil }
+func (m *mockLoaderCmds) Tail(string) pcap.TailCommand                      { return nil }
+func (m *mockLoaderCmds) Psml(interface{}, string) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-psml", m.psmlXML)
 }
-func (m *mockLoaderCmds) Pdml(string, string) pcap.IPcapCommand {
+func (m *mockLoaderCmds) Pdml(string, string) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-pdml", m.pdmlXML)
 }
-func (m *mockLoaderCmds) Pcap(string, string) pcap.IPcapCommand {
+func (m *mockLoaderCmds) Pcap(string, string) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-pcap", m.hexDump)
 }
 
@@ -240,11 +239,7 @@ func TestBubbleTeaHeadlessProgramLoadsListTreeAndHex(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 
-	var workers sync.WaitGroup
-	oldWG, oldOps := pcap.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg = &workers
-	pcap.OpsChan = opsCh
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -268,14 +263,10 @@ func TestBubbleTeaHeadlessProgramLoadsListTreeAndHex(t *testing.T) {
 		SourceLabel: "fixture.pcap",
 		UseColors:   true,
 		Cmds:        cmds,
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg = oldWG
-		pcap.OpsChan = oldOps
-	})
+	defer m.Close()
 	driver := &scriptDriver{t: t, inner: m}
 
 	p := tea.NewProgram(

@@ -6,7 +6,7 @@ package btui
 import (
 	"fmt"
 	"image/color"
-	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,12 +15,10 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/assets"
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
-	"github.com/rakyll/statik/fs"
-	"github.com/shibukawa/configdir"
 	"github.com/spf13/viper"
-
-	_ "github.com/0x0FACED/termshark/v2/assets/statik"
 )
 
 //======================================================================
@@ -189,7 +187,7 @@ func LoadActiveThemePalette(overrideName string, darkMode bool) ThemePalette {
 	return DefaultTheme(darkMode)
 }
 
-// AvailableThemes returns unique theme names from built-in statik assets and the user's themes dir.
+// AvailableThemes returns unique theme names from built-in embedded assets and the user's themes dir.
 func AvailableThemes(modes []string) []string {
 	if len(modes) == 0 {
 		modes = []string{"truecolor", "256", "16"}
@@ -203,31 +201,23 @@ func AvailableThemes(modes []string) []string {
 		}
 	}
 
-	if statikFS, err := fs.New(); err == nil {
-		if dir, err := statikFS.Open("/themes"); err == nil {
-			defer dir.Close()
-			if infos, err := dir.Readdir(-1); err == nil {
-				for _, info := range infos {
-					for _, mode := range modes {
-						suff := fmt.Sprintf("-%s.toml", mode)
-						if strings.HasSuffix(info.Name(), suff) {
-							add(strings.TrimSuffix(info.Name(), suff))
-						}
-					}
+	if entries, err := fs.ReadDir(assets.ThemesFS, "themes"); err == nil {
+		for _, ent := range entries {
+			for _, mode := range modes {
+				suff := fmt.Sprintf("-%s.toml", mode)
+				if strings.HasSuffix(ent.Name(), suff) {
+					add(strings.TrimSuffix(ent.Name(), suff))
 				}
 			}
 		}
 	}
 
-	stdConf := configdir.New("", "termshark")
-	if conf := stdConf.QueryFolderContainsFile("themes"); conf != nil {
-		if entries, err := os.ReadDir(filepath.Join(conf.Path, "themes")); err == nil {
-			for _, ent := range entries {
-				for _, mode := range modes {
-					suff := fmt.Sprintf("-%s.toml", mode)
-					if strings.HasSuffix(ent.Name(), suff) {
-						add(strings.TrimSuffix(ent.Name(), suff))
-					}
+	if entries, err := os.ReadDir(filepath.Join(termshark.ConfigDir(), "themes")); err == nil {
+		for _, ent := range entries {
+			for _, mode := range modes {
+				suff := fmt.Sprintf("-%s.toml", mode)
+				if strings.HasSuffix(ent.Name(), suff) {
+					add(strings.TrimSuffix(ent.Name(), suff))
 				}
 			}
 		}
@@ -237,7 +227,7 @@ func AvailableThemes(modes []string) []string {
 	return out
 }
 
-// LoadTheme reads a termshark TOML theme (disk override first, then built-in statik)
+// LoadTheme reads a termshark TOML theme (disk override first, then built-in embedded assets)
 // and resolves colors for the requested darkMode and terminal colorMode.
 func LoadTheme(name string, darkMode bool, colorMode string) (ThemePalette, error) {
 	pal := DefaultTheme(darkMode)
@@ -374,13 +364,9 @@ func openThemeViper(name, colorMode string) (*viper.Viper, error) {
 	v := viper.New()
 	v.SetConfigType("toml")
 
-	stdConf := configdir.New("", "termshark")
-	dirs := stdConf.QueryFolders(configdir.Global)
+	confDir := termshark.ConfigDir()
 	for _, m := range modes {
-		if len(dirs) == 0 {
-			break
-		}
-		themeFileName := filepath.Join(dirs[0].Path, "themes", fmt.Sprintf("%s-%s.toml", name, m))
+		themeFileName := filepath.Join(confDir, "themes", fmt.Sprintf("%s-%s.toml", name, m))
 		if file, err := os.Open(themeFileName); err == nil {
 			err = v.ReadConfig(file)
 			file.Close()
@@ -390,16 +376,12 @@ func openThemeViper(name, colorMode string) (*viper.Viper, error) {
 		}
 	}
 
-	statikFS, err := fs.New()
-	if err != nil {
-		return nil, err
-	}
 	var lastErr error
 	for _, m := range modes {
-		themeFileName := path.Join("/themes", fmt.Sprintf("%s-%s.toml", name, m))
-		file, err := statikFS.Open(themeFileName)
+		themeFileName := path.Join("themes", fmt.Sprintf("%s-%s.toml", name, m))
+		file, err := assets.ThemesFS.Open(themeFileName)
 		if err == nil {
-			err = v.ReadConfig(io.Reader(file))
+			err = v.ReadConfig(file)
 			file.Close()
 			if err == nil {
 				return v, nil

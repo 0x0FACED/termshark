@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,10 +86,10 @@ func (r *convsTrackRC) Close() error {
 }
 
 type fakeConvsCmds struct {
-	cmd pcap.IPcapCommand
+	cmd pcap.PcapCommand
 }
 
-func (f fakeConvsCmds) Convs(string, []string, string, bool, bool) pcap.IPcapCommand {
+func (f fakeConvsCmds) Convs(string, []string, string, bool, bool) pcap.PcapCommand {
 	return f.cmd
 }
 
@@ -130,18 +130,13 @@ func (c *convsTestCB) OnError(_ pcap.HandlerCode, err error) {
 }
 
 func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
-	var wg sync.WaitGroup
-	oldWG, oldSummaryWG := Goroutinewg, summary.Goroutinewg
-	Goroutinewg, summary.Goroutinewg = &wg, &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg, summary.Goroutinewg = oldWG, oldSummaryWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
 	t.Run("reads stdout before Wait and marks success", func(t *testing.T) {
 		cmd := &fakeConvsCmd{name: "convs-ok", pid: 21, out: "TCP Conversations\n"}
 		cb := newConvsTestCB()
-		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
@@ -149,7 +144,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for convs")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.Equal(t, []string{"read-eof", "wait"}, cmd.events)
 		require.True(t, cmd.closed)
@@ -163,7 +158,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 	t.Run("start error reports error and AfterDataEnd(false)", func(t *testing.T) {
 		cmd := &fakeConvsCmd{name: "convs-missing", startErr: errors.New("no tshark")}
 		cb := newConvsTestCB()
-		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("test.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
@@ -171,7 +166,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for convs error")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.True(t, cmd.closed)
 		require.NotEmpty(t, cb.errors)
@@ -182,7 +177,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 	t.Run("real non-zero exit reports error and AfterDataEnd(false)", func(t *testing.T) {
 		cmd := &pcap.Command{Cmd: exec.Command("sh", "-c", "echo 'conv failed' >&2; exit 2")}
 		cb := newConvsTestCB()
-		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeConvsCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("bad.pcap", []string{"tcp"}, "", false, false, syncConvsRunner{}, cb)
 
 		select {
@@ -190,7 +185,7 @@ func TestConvsLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for convs exit error")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.NotEmpty(t, cb.errors)
 		require.Contains(t, cb.errors[0].Error(), "conv failed")

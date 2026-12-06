@@ -9,8 +9,9 @@ import (
 	"sync"
 
 	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
+	"github.com/fsnotify/fsnotify"
 	log "github.com/sirupsen/logrus"
-	fsnotify "gopkg.in/fsnotify/fsnotify.v1"
 )
 
 //======================================================================
@@ -23,11 +24,11 @@ type ConfigWatcher struct {
 	closeWait sync.WaitGroup
 }
 
-func New() (*ConfigWatcher, error) {
-	return newForPath(termshark.ConfFile("termshark.toml"))
+func New(trackers ...*lifecycle.Tracker) (*ConfigWatcher, error) {
+	return newForPath(termshark.ConfFile("termshark.toml"), trackers...)
 }
 
-func newForPath(cfgPath string) (*ConfigWatcher, error) {
+func newForPath(cfgPath string, trackers ...*lifecycle.Tracker) (*ConfigWatcher, error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
@@ -49,7 +50,7 @@ func newForPath(cfgPath string) (*ConfigWatcher, error) {
 
 	res.closeWait.Add(1)
 
-	termshark.TrackedGo(func() {
+	lifecycle.First(trackers...).Go(func() {
 		defer func() {
 			res.watcher.Close()
 			close(change)
@@ -75,7 +76,7 @@ func newForPath(cfgPath string) (*ConfigWatcher, error) {
 				break Loop
 			}
 		}
-	}, Goroutinewg)
+	})
 
 	return res, nil
 }
@@ -90,10 +91,6 @@ func (c *ConfigWatcher) Close() {
 func (c *ConfigWatcher) ConfigChanged() <-chan struct{} {
 	return c.change
 }
-
-//======================================================================
-
-var Goroutinewg *sync.WaitGroup
 
 //======================================================================
 // Local Variables:

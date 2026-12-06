@@ -12,16 +12,16 @@ import (
 
 //======================================================================
 
-type IChunk interface {
+type Chunk interface {
 	Direction() Direction
 	StreamData() []byte
 }
 
-type IOnStreamChunk interface {
-	OnStreamChunk(chunk IChunk)
+type ChunkHandler interface {
+	OnStreamChunk(chunk Chunk)
 }
 
-type IOnStreamHeader interface {
+type HeaderHandler interface {
 	OnStreamHeader(header FollowHeader)
 }
 
@@ -92,7 +92,7 @@ type Bytes struct {
 }
 
 var _ fmt.Stringer = Bytes{}
-var _ IChunk = Bytes{}
+var _ Chunk = Bytes{}
 
 func (b Bytes) Direction() Direction {
 	return b.Dirn

@@ -1,0 +1,47 @@
+// Copyright 2026 Termshark Contributors. All rights reserved. Use of this source
+// code is governed by the MIT license that can be found in the LICENSE file.
+
+package lifecycle
+
+import (
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestTrackerGoAndWait(t *testing.T) {
+	tr := New()
+	secondary := New()
+
+	var count atomic.Int32
+	for i := 0; i < 10; i++ {
+		tr.Go(func() {
+			count.Add(1)
+		}, secondary)
+	}
+
+	tr.Wait()
+	secondary.Wait()
+	require.Equal(t, int32(10), count.Load())
+	require.Equal(t, 0, tr.Active())
+	require.Equal(t, 0, secondary.Active())
+}
+
+func TestNilTrackerSafe(t *testing.T) {
+	var tr *Tracker
+	done := make(chan struct{})
+	tr.Go(func() {
+		close(done)
+	})
+	<-done
+	tr.Wait()
+	require.Equal(t, 0, tr.Active())
+}
+
+func TestTrackerNilFnNoOp(t *testing.T) {
+	tr := New()
+	tr.Go(nil)
+	require.Equal(t, 0, tr.Active())
+	tr.Wait()
+}

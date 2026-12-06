@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,10 +86,10 @@ func (r *capinfoTrackRC) Close() error {
 }
 
 type fakeCapinfoCmds struct {
-	cmd pcap.IPcapCommand
+	cmd pcap.PcapCommand
 }
 
-func (f fakeCapinfoCmds) Capinfo(string) pcap.IPcapCommand { return f.cmd }
+func (f fakeCapinfoCmds) Capinfo(string) pcap.PcapCommand { return f.cmd }
 
 type capinfoTestCB struct {
 	mu      sync.Mutex
@@ -128,18 +128,13 @@ func (c *capinfoTestCB) OnError(_ pcap.HandlerCode, err error) {
 }
 
 func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
-	var wg sync.WaitGroup
-	oldWG, oldSummaryWG := Goroutinewg, summary.Goroutinewg
-	Goroutinewg, summary.Goroutinewg = &wg, &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg, summary.Goroutinewg = oldWG, oldSummaryWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
 	t.Run("reads stdout before Wait and marks success", func(t *testing.T) {
 		cmd := &fakeCapinfoCmd{name: "capinfos-ok", pid: 10, out: "File name: test.pcap\n"}
 		cb := newCapinfoTestCB()
-		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("test.pcap", syncCapinfoRunner{}, cb)
 
 		select {
@@ -147,7 +142,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for capinfo")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.Equal(t, []string{"read-eof", "wait"}, cmd.events)
 		require.True(t, cmd.closed)
@@ -161,7 +156,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 	t.Run("start error reports error and AfterCapinfoEnd(false)", func(t *testing.T) {
 		cmd := &fakeCapinfoCmd{name: "capinfos-missing", startErr: errors.New("no capinfos")}
 		cb := newCapinfoTestCB()
-		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("test.pcap", syncCapinfoRunner{}, cb)
 
 		select {
@@ -169,7 +164,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for capinfo error")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.True(t, cmd.closed)
 		require.NotEmpty(t, cb.errors)
@@ -180,7 +175,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 	t.Run("real non-zero exit reports error and AfterCapinfoEnd(false)", func(t *testing.T) {
 		cmd := &pcap.Command{Cmd: exec.Command("sh", "-c", "echo 'capinfos error' >&2; exit 2")}
 		cb := newCapinfoTestCB()
-		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background())
+		l := NewLoader(fakeCapinfoCmds{cmd: cmd}, context.Background(), tr)
 		l.StartLoad("bad.pcap", syncCapinfoRunner{}, cb)
 
 		select {
@@ -188,7 +183,7 @@ func TestCapinfoLoaderWaitOrderAndErrors(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for capinfo exit error")
 		}
-		wg.Wait()
+		tr.Wait()
 
 		require.NotEmpty(t, cb.errors)
 		require.Contains(t, cb.errors[0].Error(), "capinfos error")

@@ -40,14 +40,14 @@ type loaderEventMsg struct {
 	err  error
 }
 
-// Runner implements pcap.IMainRunner by scheduling callbacks onto the Bubble Tea
+// Runner implements pcap.MainRunner by scheduling callbacks onto the Bubble Tea
 // Update loop through a context-guarded event channel.
 type Runner struct {
 	ctx    context.Context
 	events chan tea.Msg
 }
 
-var _ pcap.IMainRunner = (*Runner)(nil)
+var _ pcap.MainRunner = (*Runner)(nil)
 
 func newRunner(ctx context.Context) *Runner {
 	return &Runner{
@@ -107,12 +107,12 @@ type loaderHandlers struct {
 	emit func(tea.Msg)
 }
 
-var _ pcap.IClear = (*loaderHandlers)(nil)
-var _ pcap.INewSource = (*loaderHandlers)(nil)
-var _ pcap.IBeforeBegin = (*loaderHandlers)(nil)
-var _ pcap.IAfterEnd = (*loaderHandlers)(nil)
-var _ pcap.IPsmlHeader = (*loaderHandlers)(nil)
-var _ pcap.IOnError = (*loaderHandlers)(nil)
+var _ pcap.ClearHandler = (*loaderHandlers)(nil)
+var _ pcap.NewSourceHandler = (*loaderHandlers)(nil)
+var _ pcap.BeginHandler = (*loaderHandlers)(nil)
+var _ pcap.EndHandler = (*loaderHandlers)(nil)
+var _ pcap.PsmlHeaderHandler = (*loaderHandlers)(nil)
+var _ pcap.ErrorHandler = (*loaderHandlers)(nil)
 
 func (h *loaderHandlers) OnClear(code pcap.HandlerCode) {
 	h.emit(loaderEventMsg{kind: eventClear, code: code})

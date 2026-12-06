@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,7 +33,7 @@ type faultLoader struct {
 	ops    chan func()
 }
 
-func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
+func newFaultLoader(t *testing.T, cmds LoaderCmds) *faultLoader {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -41,13 +41,13 @@ func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := Goroutinewg, summary.Goroutinewg, OpsChan
+	workers := lifecycle.New()
+	oldOps := OpsChan
 	ops := make(chan func(), 100)
-	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, ops
+	OpsChan = ops
 	runner := make(faultRunner, 16)
 	h := &faultLoader{
-		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner)},
+		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner, Options{Tracker: workers})},
 		runner:       runner,
 		ops:          ops,
 	}
@@ -59,7 +59,7 @@ func newFaultLoader(t *testing.T, cmds ILoaderCmds) *faultLoader {
 			close(stopped)
 		}()
 		h.pump(t, "fault loader shutdown", stopped, nil)
-		Goroutinewg, summary.Goroutinewg, OpsChan = oldWG, oldSummaryWG, oldOps
+		OpsChan = oldOps
 	})
 	return h
 }
@@ -142,7 +142,7 @@ func (c *faultCallbacks) Events() []string {
 	return out
 }
 
-// fakeCommand implements IBasicCommand, ITailCommand, and IPcapCommand while
+// fakeCommand implements BasicCommand, TailCommand, and PcapCommand while
 // recording process lifecycle invariants (Start, Kill, Wait, Close).
 type fakeCommand struct {
 	name              string
@@ -286,48 +286,48 @@ func (c *fakeCommand) snapshot() (started, waited, killed, stdoutClosed bool) {
 }
 
 // execExitError produces a real *exec.ExitError with a given exit code and stderr.
-func realFailingCommand(t *testing.T, script string) IPcapCommand {
+func realFailingCommand(t *testing.T, script string) PcapCommand {
 	t.Helper()
 	return &Command{Cmd: exec.Command("sh", "-c", script)}
 }
 
 type faultCommands struct {
-	iface func([]string, string, string) IBasicCommand
-	tail  func(string) ITailCommand
-	psml  func(interface{}, string) IPcapCommand
-	pcap  func(string, string) IPcapCommand
-	pdml  func(string, string) IPcapCommand
+	iface func([]string, string, string) BasicCommand
+	tail  func(string) TailCommand
+	psml  func(interface{}, string) PcapCommand
+	pcap  func(string, string) PcapCommand
+	pdml  func(string, string) PcapCommand
 }
 
-func (f *faultCommands) Iface(ifaces []string, captureFilter string, tmpfile string) IBasicCommand {
+func (f *faultCommands) Iface(ifaces []string, captureFilter string, tmpfile string) BasicCommand {
 	if f.iface != nil {
 		return f.iface(ifaces, captureFilter, tmpfile)
 	}
 	return newStaticCommand("fake-iface", "")
 }
 
-func (f *faultCommands) Tail(tmpfile string) ITailCommand {
+func (f *faultCommands) Tail(tmpfile string) TailCommand {
 	if f.tail != nil {
 		return f.tail(tmpfile)
 	}
 	return newStaticCommand("fake-tail", "")
 }
 
-func (f *faultCommands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
+func (f *faultCommands) Psml(pcap interface{}, displayFilter string) PcapCommand {
 	if f.psml != nil {
 		return f.psml(pcap, displayFilter)
 	}
 	return newStaticCommand("fake-psml", "")
 }
 
-func (f *faultCommands) Pcap(pcap string, displayFilter string) IPcapCommand {
+func (f *faultCommands) Pcap(pcap string, displayFilter string) PcapCommand {
 	if f.pcap != nil {
 		return f.pcap(pcap, displayFilter)
 	}
 	return newStaticCommand("fake-pcap", "")
 }
 
-func (f *faultCommands) Pdml(pcap string, displayFilter string) IPcapCommand {
+func (f *faultCommands) Pdml(pcap string, displayFilter string) PcapCommand {
 	if f.pdml != nil {
 		return f.pdml(pcap, displayFilter)
 	}
@@ -337,7 +337,7 @@ func (f *faultCommands) Pdml(pcap string, displayFilter string) IPcapCommand {
 func TestFaultEmptyPsml(t *testing.T) {
 	psmlCmd := newStaticCommand("psml-empty", "")
 	h := newFaultLoader(t, &faultCommands{
-		psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+		psml: func(interface{}, string) PcapCommand { return psmlCmd },
 	})
 
 	cb := newFaultCallbacks(PsmlCode)
@@ -386,7 +386,7 @@ func TestFaultMalformedPsml(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			psmlCmd := newStaticCommand("psml-"+tt.name, tt.xml)
 			h := newFaultLoader(t, &faultCommands{
-				psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+				psml: func(interface{}, string) PcapCommand { return psmlCmd },
 			})
 
 			cb := newFaultCallbacks(PsmlCode)
@@ -412,7 +412,7 @@ func TestFaultTruncatedPsmlKillsAndWaitsProcesses(t *testing.T) {
 		psmlCmd := newBlockingCommand("psml-truncated", truncated, 201)
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
@@ -460,13 +460,13 @@ func TestFaultTruncatedPsmlKillsAndWaitsProcesses(t *testing.T) {
 		}
 
 		h := newFaultLoader(t, &faultCommands{
-			iface: func([]string, string, string) IBasicCommand { return ifaceCmd },
-			tail:  func(string) ITailCommand { return wrappedTail },
-			psml:  func(interface{}, string) IPcapCommand { return psmlCmd },
+			iface: func([]string, string, string) BasicCommand { return ifaceCmd },
+			tail:  func(string) TailCommand { return wrappedTail },
+			psml:  func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
+		err := h.LoadInterfaces([]PacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
 		require.NoError(t, err)
 
 		h.pump(t, "live truncated PSML failure", cb.done, h.ops)
@@ -506,7 +506,7 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		psmlCmd.startErr = errors.New("executable file not found in $PATH")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
@@ -527,7 +527,7 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		psmlCmd.stdoutPipeErr = errors.New("pipe failed")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
@@ -546,9 +546,9 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		pcapCmd := newStaticCommand("pcap-ok", "0000  45 00   E.\n\n")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -580,9 +580,9 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		pcapCmd.startErr = errors.New("pcap start failed")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -614,12 +614,12 @@ func TestFaultTSharkLaunchErrors(t *testing.T) {
 		psmlCmd := newBlockingCommand("psml-wait", "", 401)
 
 		h := newFaultLoader(t, &faultCommands{
-			iface: func([]string, string, string) IBasicCommand { return ifaceCmd },
-			psml:  func(interface{}, string) IPcapCommand { return psmlCmd },
+			iface: func([]string, string, string) BasicCommand { return ifaceCmd },
+			psml:  func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
-		err := h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
+		err := h.LoadInterfaces([]PacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb)
 		require.NoError(t, err)
 
 		// Cancel PSML once OnError is observed from iface start failure.
@@ -640,7 +640,7 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 	t.Run("psml non-zero exit reports error before AfterEnd", func(t *testing.T) {
 		psmlCmd := realFailingCommand(t, "echo 'tshark: bad pcap' >&2; exit 2")
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
 		})
 
 		cb := newFaultCallbacks(PsmlCode)
@@ -658,9 +658,9 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 		pcapCmd := newStaticCommand("pcap-ok", "0000  45 00   E.\n\n")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -687,9 +687,9 @@ func TestFaultTSharkExitErrorsOnEmptyOutput(t *testing.T) {
 		pcapCmd := realFailingCommand(t, "echo 'pcap failed' >&2; exit 2")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -718,9 +718,9 @@ func TestFaultTruncatedStage2Output(t *testing.T) {
 		pcapCmd := newStaticCommand("pcap-ok", "0000  45 00   E.\n\n")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -748,9 +748,9 @@ func TestFaultTruncatedStage2Output(t *testing.T) {
 		pcapCmd := newStaticCommand("pcap-trunc", "0000  45 00 00 28  E..(")
 
 		h := newFaultLoader(t, &faultCommands{
-			psml: func(interface{}, string) IPcapCommand { return psmlCmd },
-			pdml: func(string, string) IPcapCommand { return pdmlCmd },
-			pcap: func(string, string) IPcapCommand { return pcapCmd },
+			psml: func(interface{}, string) PcapCommand { return psmlCmd },
+			pdml: func(string, string) PcapCommand { return pdmlCmd },
+			pcap: func(string, string) PcapCommand { return pcapCmd },
 		})
 
 		psmlCB := newFaultCallbacks(PsmlCode)
@@ -800,16 +800,16 @@ func TestLiveFifoByteTrackingStopsTailCleanly(t *testing.T) {
 	}
 
 	h := newFaultLoader(t, &faultCommands{
-		iface: func([]string, string, string) IBasicCommand { return ifaceCmd },
-		tail:  func(string) ITailCommand { return wrappedTail },
-		psml: func(src interface{}, _ string) IPcapCommand {
+		iface: func([]string, string, string) BasicCommand { return ifaceCmd },
+		tail:  func(string) TailCommand { return wrappedTail },
+		psml: func(src interface{}, _ string) PcapCommand {
 			psmlCmd.stdin, _ = src.(io.Reader)
 			return psmlCmd
 		},
 	})
 
 	cb := newFaultCallbacks(PsmlCode)
-	require.NoError(t, h.LoadInterfaces([]IPacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb))
+	require.NoError(t, h.LoadInterfaces([]PacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb))
 
 	h.pump(t, "live fifo completion", cb.done, h.ops)
 	require.Empty(t, cb.Errors())
@@ -990,9 +990,9 @@ func TestHeadlessVerticalSliceWithoutUI(t *testing.T) {
 	hexOut := "0000  45 00 00 28  E..(\n\n"
 
 	h := newFaultLoader(t, &faultCommands{
-		psml: func(interface{}, string) IPcapCommand { return newStaticCommand("psml-slice", psmlXML) },
-		pdml: func(string, string) IPcapCommand { return newStaticCommand("pdml-slice", pdmlXML) },
-		pcap: func(string, string) IPcapCommand { return newStaticCommand("pcap-slice", hexOut) },
+		psml: func(interface{}, string) PcapCommand { return newStaticCommand("psml-slice", psmlXML) },
+		pdml: func(string, string) PcapCommand { return newStaticCommand("pdml-slice", pdmlXML) },
+		pcap: func(string, string) PcapCommand { return newStaticCommand("pcap-slice", hexOut) },
 	})
 
 	rec := newHeadlessSliceRecorder()
@@ -1022,4 +1022,49 @@ func TestHeadlessVerticalSliceWithoutUI(t *testing.T) {
 	h.pump(t, "headless clear", rec.clearCh, h.ops)
 	require.True(t, h.Empty())
 	require.Equal(t, []string{"clear", "new-source", "begin:psml", "end:psml", "begin:pdml", "end:pdml", "clear"}, rec.events)
+}
+
+func TestHexdumpParserHandlesMultiSourceReassembledPackets(t *testing.T) {
+	psmlOut := `<psml><structure><section>No.</section><section>Info</section></structure>` +
+		`<packet><section>1</section><section>Pkt 1</section></packet>` +
+		`<packet><section>2</section><section>Reassembled Pkt 2</section></packet>` +
+		`<packet><section>3</section><section>Pkt 3</section></packet></psml>`
+	pdmlOut := `<pdml>` +
+		`<packet><proto name="frame"></proto></packet>` +
+		`<packet><proto name="frame"></proto></packet>` +
+		`<packet><proto name="frame"></proto></packet></pdml>`
+	hexOut := "0000  01 02 03 04  ....\n" +
+		"\n" +
+		"Packet (6 bytes):\n" +
+		"0000  aa bb cc dd ee ff  ......\n" +
+		"Reassembled IPv4 (4 bytes):\n" +
+		"0000  11 22 33 44  .\"3D\n" +
+		"\n" +
+		"\n" +
+		"0000  de ad be ef  ....\n" +
+		"\n"
+
+	h := newFaultLoader(t, &faultCommands{
+		psml: func(interface{}, string) PcapCommand { return newStaticCommand("psml-multi", psmlOut) },
+		pdml: func(string, string) PcapCommand { return newStaticCommand("pdml-multi", pdmlOut) },
+		pcap: func(string, string) PcapCommand { return newStaticCommand("pcap-multi", hexOut) },
+	})
+
+	rec := newHeadlessSliceRecorder()
+	h.LoadPcap("multi.pcap", "", rec)
+	h.pump(t, "multi psml", rec.psmlDone, h.ops)
+
+	rem := ProcessPdmlRequests([]LoadPcapSlice{{Row: 0}}, h.ParentLoader, h.PdmlLoader, rec)
+	require.Empty(t, rem)
+	h.pump(t, "multi pdml+bytes", rec.pdmlDone, h.ops)
+	require.Empty(t, rec.errors)
+
+	ce, ok := h.CacheAt(0)
+	require.True(t, ok)
+	require.True(t, ce.Complete())
+	require.Len(t, ce.Pdml, 3)
+	require.Len(t, ce.Pcap, 3)
+	require.Equal(t, []byte{0x01, 0x02, 0x03, 0x04}, ce.Pcap[0])
+	require.Equal(t, []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}, ce.Pcap[1])
+	require.Equal(t, []byte{0xde, 0xad, 0xbe, 0xef}, ce.Pcap[2])
 }

@@ -19,123 +19,74 @@ const (
 	CapinfoCode
 )
 
-type IClear interface {
+type ClearHandler interface {
 	OnClear(code HandlerCode)
 }
 
-type INewSource interface {
+type NewSourceHandler interface {
 	OnNewSource(code HandlerCode)
 }
 
-type IOnError interface {
+type ErrorHandler interface {
 	OnError(code HandlerCode, err error)
 }
 
-type IBeforeBegin interface {
+type BeginHandler interface {
 	BeforeBegin(code HandlerCode)
 }
 
-type IAfterEnd interface {
+type EndHandler interface {
 	AfterEnd(code HandlerCode)
 }
 
-type IPsmlHeader interface {
+type PsmlHeaderHandler interface {
 	OnPsmlHeader(code HandlerCode)
 }
 
-type IUnpack interface {
-	Unpack() []interface{}
-}
-
-type HandlerList []interface{}
-
-func (h HandlerList) Unpack() []interface{} {
-	return h
-}
-
-type unpackedHandlerFunc func(HandlerCode, interface{}) bool
-
-func HandleUnpack(code HandlerCode, cb interface{}, handler unpackedHandlerFunc) bool {
-	if c, ok := cb.(IUnpack); ok {
-		handlers := c.Unpack()
-		for _, cb := range handlers {
-			handler(code, cb) // will wait on channel if it has to, doesn't matter if not
-		}
+func HandleBegin(code HandlerCode, cb interface{}) bool {
+	if c, ok := cb.(BeginHandler); ok {
+		c.BeforeBegin(code)
 		return true
 	}
 	return false
 }
 
-func HandleBegin(code HandlerCode, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, HandleBegin) {
-		if c, ok := cb.(IBeforeBegin); ok {
-			c.BeforeBegin(code)
-			res = true
-		}
-	}
-	return res
-}
-
 func HandleEnd(code HandlerCode, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, HandleEnd) {
-		if c, ok := cb.(IAfterEnd); ok {
-			c.AfterEnd(code)
-			res = true
-		}
+	if c, ok := cb.(EndHandler); ok {
+		c.AfterEnd(code)
+		return true
 	}
-	return res
+	return false
 }
 
 func HandleError(code HandlerCode, err error, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, func(code HandlerCode, cb2 interface{}) bool {
-		return HandleError(code, err, cb2)
-	}) {
-		if ec, ok := cb.(IOnError); ok {
-			ec.OnError(code, err)
-			res = true
-		}
+	if ec, ok := cb.(ErrorHandler); ok {
+		ec.OnError(code, err)
+		return true
 	}
-	return res
+	return false
 }
 
 func handlePsmlHeader(code HandlerCode, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, handlePsmlHeader) {
-		if c, ok := cb.(IPsmlHeader); ok {
-			c.OnPsmlHeader(code)
-			res = true
-		}
+	if c, ok := cb.(PsmlHeaderHandler); ok {
+		c.OnPsmlHeader(code)
+		return true
 	}
-	return res
+	return false
 }
 
 func handleClear(code HandlerCode, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, handleClear) {
-		if c, ok := cb.(IClear); ok {
-			c.OnClear(code)
-			res = true
-		}
+	if c, ok := cb.(ClearHandler); ok {
+		c.OnClear(code)
+		return true
 	}
-	return res
+	return false
 }
 
 func handleNewSource(code HandlerCode, cb interface{}) bool {
-	res := false
-	if !HandleUnpack(code, cb, handleNewSource) {
-		if c, ok := cb.(INewSource); ok {
-			c.OnNewSource(code)
-			res = true
-		}
+	if c, ok := cb.(NewSourceHandler); ok {
+		c.OnNewSource(code)
+		return true
 	}
-	return res
+	return false
 }
-
-//======================================================================
-// Local Variables:
-// mode: Go
-// fill-column: 78
-// End:

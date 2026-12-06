@@ -40,10 +40,10 @@ type capinfoHandlers struct {
 	emit func(tea.Msg)
 }
 
-var _ capinfo.ICapinfoCallbacks = (*capinfoHandlers)(nil)
-var _ pcap.IBeforeBegin = (*capinfoHandlers)(nil)
-var _ pcap.IAfterEnd = (*capinfoHandlers)(nil)
-var _ pcap.IOnError = (*capinfoHandlers)(nil)
+var _ capinfo.Callbacks = (*capinfoHandlers)(nil)
+var _ pcap.BeginHandler = (*capinfoHandlers)(nil)
+var _ pcap.EndHandler = (*capinfoHandlers)(nil)
+var _ pcap.ErrorHandler = (*capinfoHandlers)(nil)
 
 func (h *capinfoHandlers) OnCapinfoData(data string) {
 	var modTime time.Time
@@ -107,7 +107,7 @@ func (v *CapinfoView) Stop() {
 	}
 }
 
-func (v *CapinfoView) StartOrShow(pcapFile string, cmds capinfo.ILoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
+func (v *CapinfoView) StartOrShow(pcapFile string, cmds capinfo.LoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
 	if pcapFile == "" {
 		return "No pcap loaded."
 	}
@@ -129,7 +129,7 @@ func (v *CapinfoView) StartOrShow(pcapFile string, cmds capinfo.ILoaderCmds, run
 	if cmds == nil {
 		cmds = capinfo.MakeCommands()
 	}
-	v.Loader = capinfo.NewLoader(cmds, parentLoader.Context())
+	v.Loader = capinfo.NewLoader(cmds, parentLoader.Context(), parentLoader.Tracker())
 	v.Loader.StartLoad(pcapFile, runner, &capinfoHandlers{
 		gen:  v.Gen,
 		pcap: pcapFile,

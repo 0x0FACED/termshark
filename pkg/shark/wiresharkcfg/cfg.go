@@ -7,11 +7,8 @@ package wiresharkcfg
 import (
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
-
-	homedir "github.com/mitchellh/go-homedir"
-	"github.com/shibukawa/configdir"
 )
 
 //======================================================================
@@ -28,25 +25,26 @@ func NewDefault() (*Config, error) {
 	// See https://www.wireshark.org/docs/wsug_html_chunked/ChAppFilesConfigurationSection.html
 	// Wireshark had a ~/.wireshark directory before adopting XDG
 	tryXDG := true
-	cpath, err := homedir.Expand("~/.wireshark/preferences")
-	if err == nil {
-		_, err = os.Stat(cpath)
-		if err == nil {
+	var cpath string
+	if home, err := os.UserHomeDir(); err == nil {
+		cpath = filepath.Join(home, ".wireshark", "preferences")
+		if _, err := os.Stat(cpath); err == nil {
 			tryXDG = false
 		}
 	}
 	if tryXDG {
-		stdConf := configdir.New("", "wireshark")
-		dirs := stdConf.QueryFolders(configdir.All)
-		cpath = path.Join(dirs[0].Path, "preferences")
-		_, err = os.Stat(cpath)
-		if os.IsNotExist(err) {
+		cfgDir, err := os.UserConfigDir()
+		if err != nil {
+			return nil, err
+		}
+		cpath = filepath.Join(cfgDir, "wireshark", "preferences")
+		if _, err = os.Stat(cpath); os.IsNotExist(err) {
 			return nil, err
 		}
 	}
 
 	res := &Config{}
-	err = res.PopulateFrom(cpath)
+	err := res.PopulateFrom(cpath)
 	return res, err
 }
 

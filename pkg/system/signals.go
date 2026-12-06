@@ -34,10 +34,6 @@ func IsSigCont(sig os.Signal) bool {
 	return isUnixSig(sig, syscall.SIGCONT)
 }
 
-func StopMyself() error {
-	return syscall.Kill(syscall.Getpid(), syscall.SIGSTOP)
-}
-
 func isUnixSig(sig os.Signal, usig syscall.Signal) bool {
 	if ssig, ok := sig.(syscall.Signal); ok && ssig == usig {
 		return true

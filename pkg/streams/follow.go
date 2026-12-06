@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"math"
 	"os"
 	"sort"
@@ -734,7 +733,7 @@ func (p *parser) callonInput1() (interface{}, error) {
 func (c *current) onDataLines1(dl interface{}) (interface{}, error) {
 
 	if cb, ok := c.globalStore["callbacks"]; ok {
-		if cb, ok := cb.(IOnStreamChunk); ok {
+		if cb, ok := cb.(ChunkHandler); ok {
 			cb.OnStreamChunk(dl.(Bytes))
 		}
 	}
@@ -939,7 +938,7 @@ func (c *current) onHeader1(fc, fic, node0, node1 interface{}) (interface{}, err
 	}
 
 	if cb, ok := c.globalStore["callbacks"]; ok {
-		if cb, ok := cb.(IOnStreamHeader); ok {
+		if cb, ok := cb.(HeaderHandler); ok {
 			cb.OnStreamHeader(fh)
 		}
 	}
@@ -1145,7 +1144,7 @@ func ParseFile(filename string, opts ...Option) (i interface{}, err error) {
 // ParseReader parses the data from r using filename as information in the
 // error messages.
 func ParseReader(filename string, r io.Reader, opts ...Option) (interface{}, error) {
-	b, err := ioutil.ReadAll(r)
+	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}

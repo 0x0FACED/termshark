@@ -25,17 +25,17 @@ import (
 type fakeValidator struct {
 	mu      sync.Mutex
 	results map[string]bool
-	valid   fields.IValidateCB
-	invalid fields.IValidateCB
-	killed  fields.IValidateCB
-	empty   fields.IValidateCB
+	valid   fields.ValidateCallback
+	invalid fields.ValidateCallback
+	killed  fields.ValidateCallback
+	empty   fields.ValidateCallback
 	kills   atomic.Int32
 }
 
-func (v *fakeValidator) SetValid(cb fields.IValidateCB)   { v.valid = cb }
-func (v *fakeValidator) SetInvalid(cb fields.IValidateCB) { v.invalid = cb }
-func (v *fakeValidator) SetKilled(cb fields.IValidateCB)  { v.killed = cb }
-func (v *fakeValidator) SetEmpty(cb fields.IValidateCB)   { v.empty = cb }
+func (v *fakeValidator) SetValid(cb fields.ValidateCallback)   { v.valid = cb }
+func (v *fakeValidator) SetInvalid(cb fields.ValidateCallback) { v.invalid = cb }
+func (v *fakeValidator) SetKilled(cb fields.ValidateCallback)  { v.killed = cb }
+func (v *fakeValidator) SetEmpty(cb fields.ValidateCallback)   { v.empty = cb }
 func (v *fakeValidator) Kill() (bool, error)              { v.kills.Add(1); return true, nil }
 func (v *fakeValidator) Validate(filter string) {
 	if filter == "" {
@@ -60,7 +60,7 @@ type fakeCompleter struct {
 	items []string
 }
 
-func (c fakeCompleter) Completions(prefix string, cb fields.IPrefixCompleterCallback) {
+func (c fakeCompleter) Completions(prefix string, cb fields.PrefixCompleterCallback) {
 	var out []string
 	for _, it := range c.items {
 		if len(prefix) == 0 || len(it) >= len(prefix) && it[:len(prefix)] == prefix {
@@ -208,10 +208,7 @@ func TestSortingPreservesPacketIdentityAndDetailsSync(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("XDG_DATA_HOME", home)
 
-	var workers sync.WaitGroup
-	oldWG, oldOps := pcap.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, pcap.OpsChan = &workers, opsCh
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	cmds := &mockLoaderCmds{
 		psmlXML: `<psml>` +
@@ -226,13 +223,10 @@ func TestSortingPreservesPacketIdentityAndDetailsSync(t *testing.T) {
 	m := NewModel(context.Background(), RunOptions{
 		PcapFile: "sort.pcap",
 		Cmds:     cmds,
+		Opts:     pcap.Options{Tracker: workers},
 		OpsChan:  opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg, pcap.OpsChan = oldWG, oldOps
-	})
+	defer m.Close()
 
 	// Populate PSML + PDML/Hex synchronously through table + cache test helpers.
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -275,21 +269,15 @@ func TestSearchTargetsListTreeAndHex(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("XDG_DATA_HOME", home)
 
-	var workers sync.WaitGroup
-	oldWG, oldOps := pcap.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, pcap.OpsChan = &workers, opsCh
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "search.pcap",
 		Cmds:        &mockLoaderCmds{},
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg, pcap.OpsChan = oldWG, oldOps
-	})
+	defer m.Close()
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
 	// Seed PSML table + PDML/Pcap cache directly for fast deterministic search testing.
@@ -302,7 +290,7 @@ func TestSearchTargetsListTreeAndHex(t *testing.T) {
 	pkt0 := pdmltree.DecodePacket([]byte(singlePacketPDML("64", "tcp", "TCP", "443")))
 	pkt1 := pdmltree.DecodePacket([]byte(singlePacketPDML("128", "udp", "UDP", "53")))
 	m.Loader.PacketCache.Add(0, pcap.CacheEntry{
-		Pdml: []pcap.IPdmlPacket{
+		Pdml: []pcap.PdmlEntry{
 			pcap.PdmlPacket{Content: []byte(pkt0.Content)},
 			pcap.PdmlPacket{Content: []byte(pkt1.Content)},
 		},
@@ -555,7 +543,7 @@ func TestSuppressTSharkErrorsHidesTransientPdmlBanner(t *testing.T) {
 func TestFooterShowsAutoscrollStateAndToggleKey(t *testing.T) {
 	setupIsolatedXDG(t)
 	m := NewModel(context.Background(), RunOptions{
-		IfaceSources: []pcap.IPacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
 		AutoScroll:   true,
 		DarkMode:     true,
 	})
@@ -617,6 +605,14 @@ func TestSetCopyCommandPresetsAndOsc52(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	require.Empty(t, profiles.ConfStringSlice("main.copy-command", nil))
 	require.Contains(t, m.StatusText, "auto")
+
+	// `:set copy-command` without value displays current effective copy command.
+	m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+	for _, r := range "set copy-command" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Contains(t, m.StatusText, "Copy command: auto")
 }
 
 func TestCopyModeVisualLineRangeSelectionInPacketList(t *testing.T) {

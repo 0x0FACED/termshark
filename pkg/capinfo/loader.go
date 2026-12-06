@@ -12,18 +12,15 @@ import (
 	"sync"
 
 	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
 )
 
 //======================================================================
 
-var Goroutinewg *sync.WaitGroup
-
-//======================================================================
-
-type ILoaderCmds interface {
-	Capinfo(pcap string) pcap.IPcapCommand
+type LoaderCmds interface {
+	Capinfo(pcap string) pcap.PcapCommand
 }
 
 type commands struct{}
@@ -32,9 +29,9 @@ func MakeCommands() commands {
 	return commands{}
 }
 
-var _ ILoaderCmds = commands{}
+var _ LoaderCmds = commands{}
 
-func (c commands) Capinfo(pcapfile string) pcap.IPcapCommand {
+func (c commands) Capinfo(pcapfile string) pcap.PcapCommand {
 	args := []string{pcapfile}
 	return &pcap.Command{
 		Cmd: exec.Command(termshark.CapinfosBin(), args...),
@@ -44,7 +41,8 @@ func (c commands) Capinfo(pcapfile string) pcap.IPcapCommand {
 //======================================================================
 
 type Loader struct {
-	cmds ILoaderCmds
+	cmds    LoaderCmds
+	tracker *lifecycle.Tracker
 
 	SuppressErrors bool // if true, don't report process errors e.g. at shutdown
 
@@ -54,12 +52,13 @@ type Loader struct {
 	capinfoCtx      context.Context
 	capinfoCancelFn context.CancelFunc
 
-	capinfoCmd pcap.IPcapCommand
+	capinfoCmd pcap.PcapCommand
 }
 
-func NewLoader(cmds ILoaderCmds, ctx context.Context) *Loader {
+func NewLoader(cmds LoaderCmds, ctx context.Context, trackers ...*lifecycle.Tracker) *Loader {
 	res := &Loader{
-		cmds: cmds,
+		cmds:    cmds,
+		tracker: lifecycle.First(trackers...),
 	}
 	res.mainCtx, res.mainCancelFn = context.WithCancel(ctx)
 	return res
@@ -73,19 +72,19 @@ func (c *Loader) StopLoad() {
 
 //======================================================================
 
-type ICapinfoCallbacks interface {
+type Callbacks interface {
 	OnCapinfoData(data string)
 	AfterCapinfoEnd(success bool)
 }
 
-func (c *Loader) StartLoad(pcap string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
+func (c *Loader) StartLoad(pcap string, runner pcap.MainRunner, cb Callbacks) {
 	c.capinfoCtx, c.capinfoCancelFn = context.WithCancel(c.mainCtx)
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		c.loadCapinfoAsync(pcap, runner, cb)
-	}, Goroutinewg)
+	})
 }
 
-func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.IMainRunner, cb ICapinfoCallbacks) {
+func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.MainRunner, cb Callbacks) {
 
 	var monWg sync.WaitGroup
 	success := false
@@ -111,11 +110,12 @@ func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.IMainRunner, cb ICap
 	}()
 
 	c.capinfoCmd = c.cmds.Capinfo(pcapf)
+	pcap.AttachTracker(c.capinfoCmd, c.tracker)
 
 	termChan := make(chan error)
 	monWg.Add(1)
 
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		defer monWg.Done()
 		var err error
 		cmd := c.capinfoCmd
@@ -159,7 +159,7 @@ func (c *Loader) loadCapinfoAsync(pcapf string, runner pcap.IMainRunner, cb ICap
 				break loop
 			}
 		}
-	}, Goroutinewg)
+	})
 
 	capinfoOut, err := c.capinfoCmd.StdoutReader()
 	if err != nil {

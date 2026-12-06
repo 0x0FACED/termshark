@@ -8,19 +8,31 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
 	"github.com/0x0FACED/termshark/v2/pkg/shark"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
+
+func setupTrackerOps(t *testing.T, buf int) (*lifecycle.Tracker, chan func()) {
+	t.Helper()
+	tr := lifecycle.New()
+	opsCh := make(chan func(), buf)
+	oldOps := pcap.OpsChan
+	pcap.OpsChan = opsCh
+	t.Cleanup(func() {
+		tr.Wait()
+		pcap.OpsChan = oldOps
+	})
+	return tr, opsCh
+}
 
 func setupIsolatedXDG(t *testing.T) string {
 	t.Helper()
@@ -120,18 +132,12 @@ func TestThemeLoadingAndMinibufferThemeCommands(t *testing.T) {
 func TestLayoutsZoomResizeAndMouseInteractions(t *testing.T) {
 	setupIsolatedXDG(t)
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "layout.pcap",
 		Cmds:        &mockLoaderCmds{},
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
 	defer m.Close()
@@ -151,14 +157,22 @@ func TestLayoutsZoomResizeAndMouseInteractions(t *testing.T) {
 		0xde, 0xad, 0xbe, 0xef,
 	}, m.Tree.CurrentLayers(), 8)
 
-	// Cycle all 3 layouts with '|' and check exact rendered geometry.
-	for _, expected := range []LayoutMode{LayoutAlt1, LayoutAlt2, LayoutMain} {
+	// Cycle all 4 layouts with '|' and check exact rendered geometry.
+	for _, expected := range []LayoutMode{LayoutAlt1, LayoutAlt2, LayoutAlt3, LayoutMain} {
 		m.Update(tea.KeyPressMsg{Code: '|', Text: "|"})
 		require.Equal(t, expected, m.Layout)
 		v := m.View()
 		require.Equal(t, 100, lipgloss.Width(v.Content))
 		require.Equal(t, 32, lipgloss.Height(v.Content))
 		require.Equal(t, tea.MouseModeCellMotion, v.MouseMode)
+		if expected == LayoutAlt3 {
+			g3 := m.layoutGeometry()
+			require.Equal(t, g3.List.X, g3.Hex.X)
+			require.Equal(t, g3.List.W, g3.Hex.W)
+			require.Equal(t, g3.List.Y+g3.List.H, g3.Hex.Y)
+			require.Equal(t, g3.List.X+g3.List.W, g3.Tree.X)
+			require.Equal(t, g3.List.H+g3.Hex.H, g3.Tree.H)
+		}
 	}
 
 	// Zoom active pane with '\' and restore.
@@ -205,14 +219,7 @@ func TestLayoutsZoomResizeAndMouseInteractions(t *testing.T) {
 func TestMarksChordsAndKeyMappings(t *testing.T) {
 	setupIsolatedXDG(t)
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	fileA := filepath.Join(t.TempDir(), "a.pcap")
 	fileB := filepath.Join(t.TempDir(), "b.pcap")
@@ -232,6 +239,7 @@ func TestMarksChordsAndKeyMappings(t *testing.T) {
 	m := NewModel(context.Background(), RunOptions{
 		PcapFile: fileA,
 		Cmds:     cmds,
+		Opts:     pcap.Options{Tracker: workers},
 		OpsChan:  opsCh,
 	})
 	defer m.Close()
@@ -343,21 +351,15 @@ func TestCopyModeAndQuitPromptForUnsavedLiveCapture(t *testing.T) {
 	require.Equal(t, "450001bb", copiedPayload)
 
 	// Quit prompt on unsaved live capture file via LoadInterfaces.
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	tmpLive := filepath.Join(t.TempDir(), "unsaved.pcap")
 	require.NoError(t, os.WriteFile(tmpLive, []byte("pcap"), 0o600))
 	m2 := NewModel(context.Background(), RunOptions{
-		IfaceSources: []pcap.IPacketSource{pcap.InterfaceSource{Iface: "eth0"}},
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "eth0"}},
 		IfaceTmpFile: tmpLive,
 		Cmds:         &liveMockLoaderCmds{},
+		Opts:         pcap.Options{Tracker: workers},
 		OpsChan:      opsCh,
 		OnCaptureDelete: func() {
 			deleted = true
@@ -385,18 +387,12 @@ func TestMinibufferCommandsColumnsEditorAndProfiles(t *testing.T) {
 	setupIsolatedXDG(t)
 	require.NoError(t, shark.InitValidColumns())
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "mini.pcap",
 		Cmds:        &mockLoaderCmds{},
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
 	defer m.Close()
@@ -527,18 +523,12 @@ func TestCopyModeTreeAndTreeMouseToggle(t *testing.T) {
 func TestWormholeLogsConfigMarksUnmapProfileLifecycleAndPersistError(t *testing.T) {
 	home := setupIsolatedXDG(t)
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "extra.pcap",
 		Cmds:        &mockLoaderCmds{},
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
 	defer m.Close()

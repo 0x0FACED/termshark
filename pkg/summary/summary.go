@@ -9,7 +9,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 )
 
 //======================================================================
@@ -28,14 +28,14 @@ type Reader struct {
 	lock        sync.Mutex
 }
 
-func New(source io.Reader) *Reader {
+func New(source io.Reader, trackers ...*lifecycle.Tracker) *Reader {
 	res := &Reader{
 		source: source,
 	}
 
-	termshark.TrackedGo(func() {
+	lifecycle.First(trackers...).Go(func() {
 		res.start()
-	}, Goroutinewg)
+	})
 
 	return res
 }
@@ -81,12 +81,6 @@ func (h *Reader) start() {
 		h.lock.Unlock()
 	}
 }
-
-//======================================================================
-
-// This is a debugging aid - I use it to ensure goroutines stop as expected. If they don't
-// the main program will hang at termination.
-var Goroutinewg *sync.WaitGroup
 
 //======================================================================
 // Local Variables:

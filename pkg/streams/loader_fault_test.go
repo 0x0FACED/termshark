@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/stretchr/testify/require"
 )
@@ -61,12 +62,12 @@ func (r *closeTrackRC) Close() error {
 }
 
 type fakeStreamCmds struct {
-	stream  pcap.IPcapCommand
-	indexer pcap.IPcapCommand
+	stream  pcap.PcapCommand
+	indexer pcap.PcapCommand
 }
 
-func (f fakeStreamCmds) Stream(string, string, int) pcap.IPcapCommand  { return f.stream }
-func (f fakeStreamCmds) Indexer(string, string, int) pcap.IPcapCommand { return f.indexer }
+func (f fakeStreamCmds) Stream(string, string, int) pcap.PcapCommand  { return f.stream }
+func (f fakeStreamCmds) Indexer(string, string, int) pcap.PcapCommand { return f.indexer }
 
 type streamFaultCB struct {
 	mu      sync.Mutex
@@ -84,7 +85,7 @@ func newStreamFaultCB() *streamFaultCB {
 	}
 }
 
-func (s *streamFaultCB) OnStreamChunk(IChunk) {
+func (s *streamFaultCB) OnStreamChunk(Chunk) {
 	s.mu.Lock()
 	s.chunks++
 	s.mu.Unlock()
@@ -129,19 +130,14 @@ func TestDecodeStreamXmlMalformedTerminates(t *testing.T) {
 }
 
 func TestStreamLoaderFaultHandling(t *testing.T) {
-	var wg sync.WaitGroup
-	oldWG := Goroutinewg
-	Goroutinewg = &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg = oldWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
 	streamCmd := &fakeStreamCmd{name: "stream", pid: 11, startErr: errors.New("stream start failed")}
 	indexerCmd := &fakeStreamCmd{name: "indexer", pid: 12, out: "<pdml><packet><broken"}
 	cb := newStreamFaultCB()
 
-	loader := NewLoader(fakeStreamCmds{stream: streamCmd, indexer: indexerCmd}, context.Background())
+	loader := NewLoader(fakeStreamCmds{stream: streamCmd, indexer: indexerCmd}, context.Background(), tr)
 	loader.StartLoad("test.pcap", "tcp", 0, syncStreamRunner{}, cb)
 
 	select {
@@ -157,7 +153,7 @@ func TestStreamLoaderFaultHandling(t *testing.T) {
 		t.Fatal("timed out waiting for stream reassembly end")
 	}
 
-	wg.Wait()
+	tr.Wait()
 	cb.mu.Lock()
 	require.NotEmpty(t, cb.errors)
 	cb.mu.Unlock()

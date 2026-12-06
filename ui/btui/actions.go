@@ -117,15 +117,27 @@ func (m *Model) handlePendingChord(msg tea.KeyPressMsg, listH, treeH, hexH int) 
 		case ">":
 			m.adjustHorizontalSplit(2)
 		case "h", "left":
-			m.ActivePane = PaneList
+			if m.Layout == LayoutAlt2 && m.ActivePane == PaneHex {
+				m.ActivePane = PaneTree
+			} else {
+				m.ActivePane = PaneList
+			}
 		case "j", "down":
-			if m.ActivePane == PaneList {
+			if m.Layout == LayoutAlt3 {
+				if m.ActivePane == PaneList {
+					m.ActivePane = PaneHex
+				}
+			} else if m.ActivePane == PaneList {
 				m.ActivePane = PaneTree
 			} else {
 				m.ActivePane = PaneHex
 			}
 		case "k", "up":
-			if m.ActivePane == PaneHex {
+			if m.Layout == LayoutAlt3 {
+				if m.ActivePane == PaneHex {
+					m.ActivePane = PaneList
+				}
+			} else if m.ActivePane == PaneHex {
 				m.ActivePane = PaneTree
 			} else {
 				m.ActivePane = PaneList
@@ -135,6 +147,8 @@ func (m *Model) handlePendingChord(msg tea.KeyPressMsg, listH, treeH, hexH int) 
 				m.ActivePane = PaneTree
 			} else if m.Layout == LayoutAlt2 && m.ActivePane == PaneTree {
 				m.ActivePane = PaneHex
+			} else if m.Layout == LayoutAlt3 && (m.ActivePane == PaneList || m.ActivePane == PaneHex) {
+				m.ActivePane = PaneTree
 			}
 		}
 		return false, nil
@@ -688,7 +702,7 @@ func (m *Model) adjustVerticalSplit(delta int) {
 }
 
 func (m *Model) adjustHorizontalSplit(delta int) {
-	if m.Layout == LayoutAlt1 || m.Layout == LayoutAlt2 {
+	if m.Layout == LayoutAlt1 || m.Layout == LayoutAlt2 || m.Layout == LayoutAlt3 {
 		m.Splits.SideColDelta += delta
 	}
 }

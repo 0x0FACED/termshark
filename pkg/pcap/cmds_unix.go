@@ -32,3 +32,14 @@ func (c *Command) Kill() error {
 	// The PSML tshark process doesn't reliably die with a SIGTERM - not sure why
 	return syscall.Kill(-c.Cmd.Process.Pid, syscall.SIGKILL)
 }
+
+// SignalTerm sends SIGTERM to the command's process group so capture writers can flush buffers cleanly.
+func (c *Command) SignalTerm() error {
+	c.Lock()
+	defer c.Unlock()
+	if c.Cmd.Process == nil {
+		return errors.WithStack(ProcessNotStarted{Command: c.Cmd})
+	}
+	log.Infof("Sending SIGTERM to %v: %v", c.Cmd.Process.Pid, shellquote.Join(c.Cmd.Args...))
+	return syscall.Kill(-c.Cmd.Process.Pid, syscall.SIGTERM)
+}

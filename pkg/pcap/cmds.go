@@ -14,10 +14,22 @@ import (
 
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/shark"
 	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/kballard/go-shellquote"
 )
+
+// AttachTracker attaches t to cmd if cmd supports lifecycle tracking for
+// auxiliary goroutines (such as stderr summary readers).
+func AttachTracker(cmd any, t *lifecycle.Tracker) {
+	if t == nil {
+		return
+	}
+	if s, ok := cmd.(interface{ SetTracker(*lifecycle.Tracker) }); ok {
+		s.SetTracker(t)
+	}
+}
 
 //======================================================================
 
@@ -36,8 +48,16 @@ func (e ProcessNotStarted) Error() string {
 type Command struct {
 	sync.Mutex
 	*exec.Cmd
+	Tracker       *lifecycle.Tracker
 	summaryReader *summary.Reader
 	summaryWriter io.Closer
+}
+
+// SetTracker sets the lifecycle tracker used by Command's background stderr reader.
+func (c *Command) SetTracker(t *lifecycle.Tracker) {
+	c.Lock()
+	c.Tracker = t
+	c.Unlock()
 }
 
 func (c *Command) String() string {
@@ -51,7 +71,7 @@ func (c *Command) Start() error {
 	defer c.Unlock()
 	pr, pw := io.Pipe()
 	c.summaryWriter = pw
-	c.summaryReader = summary.New(pr)
+	c.summaryReader = summary.New(pr, c.Tracker)
 	c.Cmd.Stderr = io.MultiWriter(pw, termshark.ErrLogger("cmd", c.Path))
 	c.PutInNewGroupOnUnix()
 	res := c.Cmd.Start()
@@ -127,9 +147,9 @@ func MakeCommands(decodeAs []string, args []string, pdml []string, psml []string
 	}
 }
 
-var _ ILoaderCmds = Commands{}
+var _ LoaderCmds = Commands{}
 
-func (c Commands) Iface(ifaces []string, captureFilter string, tmpfile string) IBasicCommand {
+func (c Commands) Iface(ifaces []string, captureFilter string, tmpfile string) BasicCommand {
 	args := make([]string, 0)
 	for _, iface := range ifaces {
 		args = append(args, "-i", iface)
@@ -161,7 +181,7 @@ func (c Commands) Iface(ifaces []string, captureFilter string, tmpfile string) I
 	return res
 }
 
-func (c Commands) Tail(tmpfile string) ITailCommand {
+func (c Commands) Tail(tmpfile string) TailCommand {
 	args := termshark.TailCommand()
 	args = append(args, tmpfile)
 	return &Command{Cmd: exec.Command(args[0], args[1:]...)}
@@ -177,7 +197,7 @@ func appendCommonDissectionArgs(args []string, decodeAs []string) []string {
 	return args
 }
 
-func (c Commands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
+func (c Commands) Psml(pcap interface{}, displayFilter string) PcapCommand {
 	fifo := true
 	switch pcap.(type) {
 	case string:
@@ -226,7 +246,7 @@ func (c Commands) Psml(pcap interface{}, displayFilter string) IPcapCommand {
 	return &Command{Cmd: cmd}
 }
 
-func (c Commands) Pcap(pcap string, displayFilter string) IPcapCommand {
+func (c Commands) Pcap(pcap string, displayFilter string) PcapCommand {
 	// need to use stdout and -w - otherwise, tshark writes one-line text output
 	args := []string{"-r", pcap, "-x"}
 	if displayFilter != "" {
@@ -237,7 +257,7 @@ func (c Commands) Pcap(pcap string, displayFilter string) IPcapCommand {
 	return &Command{Cmd: exec.Command(termshark.TSharkBin(), args...)}
 }
 
-func (c Commands) Pdml(pcap string, displayFilter string) IPcapCommand {
+func (c Commands) Pdml(pcap string, displayFilter string) PcapCommand {
 	args := []string{"-T", "pdml", "-r", pcap}
 	if c.Color {
 		args = append(args, "--color")

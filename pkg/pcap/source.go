@@ -14,7 +14,7 @@ import (
 
 //======================================================================
 
-type IPacketSource interface {
+type PacketSource interface {
 	Name() string
 	IsFile() bool
 	IsInterface() bool
@@ -24,8 +24,8 @@ type IPacketSource interface {
 
 //======================================================================
 
-func FileSystemSources(srcs []IPacketSource) []IPacketSource {
-	res := make([]IPacketSource, 0)
+func FileSystemSources(srcs []PacketSource) []PacketSource {
+	res := make([]PacketSource, 0)
 	for _, src := range srcs {
 		if src.IsFile() {
 			res = append(res, src)
@@ -34,11 +34,11 @@ func FileSystemSources(srcs []IPacketSource) []IPacketSource {
 	return res
 }
 
-func SourcesString(srcs []IPacketSource) string {
+func SourcesString(srcs []PacketSource) string {
 	return strings.Join(SourcesNames(srcs), " + ")
 }
 
-func SourcesNames(srcs []IPacketSource) []string {
+func SourcesNames(srcs []PacketSource) []string {
 	names := make([]string, 0, len(srcs))
 	for _, psrc := range srcs {
 		names = append(names, psrc.Name())
@@ -46,7 +46,7 @@ func SourcesNames(srcs []IPacketSource) []string {
 	return names
 }
 
-func UIName(src IPacketSource) string {
+func UIName(src PacketSource) string {
 	if src.IsPipe() {
 		return "<stdin>"
 	} else {
@@ -54,7 +54,7 @@ func UIName(src IPacketSource) string {
 	}
 }
 
-func CanRestart(src IPacketSource) bool {
+func CanRestart(src PacketSource) bool {
 	return src.IsFile() || src.IsInterface()
 }
 
@@ -64,7 +64,7 @@ type FileSource struct {
 	Filename string
 }
 
-var _ IPacketSource = FileSource{}
+var _ PacketSource = FileSource{}
 
 func (p FileSource) Name() string {
 	return p.Filename
@@ -96,7 +96,7 @@ type TemporaryFileSource struct {
 	FileSource
 }
 
-type ISourceRemover interface {
+type SourceRemover interface {
 	Remove() error
 }
 
@@ -114,7 +114,7 @@ type InterfaceSource struct {
 	Iface string
 }
 
-var _ IPacketSource = InterfaceSource{}
+var _ PacketSource = InterfaceSource{}
 
 func (p InterfaceSource) Name() string {
 	return p.Iface
@@ -146,7 +146,7 @@ type FifoSource struct {
 	Filename string
 }
 
-var _ IPacketSource = FifoSource{}
+var _ PacketSource = FifoSource{}
 
 func (p FifoSource) Name() string {
 	return p.Filename
@@ -179,7 +179,7 @@ type PipeSource struct {
 	Fd         int
 }
 
-var _ IPacketSource = PipeSource{}
+var _ PacketSource = PipeSource{}
 
 func (p PipeSource) Name() string {
 	return p.Descriptor

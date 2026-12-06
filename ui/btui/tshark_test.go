@@ -12,19 +12,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/0x0FACED/termshark/v2/pkg/capinfo"
-	"github.com/0x0FACED/termshark/v2/pkg/convs"
 	"github.com/0x0FACED/termshark/v2/pkg/fields"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/shark"
-	"github.com/0x0FACED/termshark/v2/pkg/streams"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -102,10 +98,7 @@ func TestBubbleTeaRealTSharkFixture(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	absPcap, err := filepath.Abs(filepath.Join("..", "..", "pkg", "pcap", "testdata", "1.pcap"))
 	require.NoError(t, err)
@@ -119,13 +112,10 @@ func TestBubbleTeaRealTSharkFixture(t *testing.T) {
 		PcapFile:    absPcap,
 		SourceLabel: "1.pcap",
 		Cmds:        cmds,
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	defer m.Close()
 
 	driver := &realTSharkDriver{inner: m}
 	p := tea.NewProgram(
@@ -184,15 +174,13 @@ func TestBubbleTeaRealCapinfoConvsAndStream(t *testing.T) {
 	absPcap, err := filepath.Abs(filepath.Join("..", "..", "pkg", "pcap", "testdata", "1.pcap"))
 	require.NoError(t, err)
 
-	var workers sync.WaitGroup
-	oldWG, oldCap, oldConv, oldStr, oldSum := pcap.Goroutinewg, capinfo.Goroutinewg, convs.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg
-	pcap.Goroutinewg, capinfo.Goroutinewg, convs.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg = &workers, &workers, &workers, &workers, &workers
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, capinfo.Goroutinewg, convs.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg = oldWG, oldCap, oldConv, oldStr, oldSum
-	})
+	workers := lifecycle.New()
+	t.Cleanup(workers.Wait)
 
-	m := NewModel(context.Background(), RunOptions{SourceLabel: "1.pcap"})
+	m := NewModel(context.Background(), RunOptions{
+		SourceLabel: "1.pcap",
+		Opts:        pcap.Options{Tracker: workers},
+	})
 	defer m.Close()
 	m.Loader.PdmlLoader.PcapPdml = absPcap
 	m.Update(tea.WindowSizeMsg{Width: 110, Height: 32})

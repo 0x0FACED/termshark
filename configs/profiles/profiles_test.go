@@ -6,6 +6,7 @@ package profiles
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -24,8 +25,8 @@ func TestProfilesInheritanceAndUnsetSemantics(t *testing.T) {
 	vp.Set("main.num", 0)      // explicit 0 overrides default 42
 
 	require.Equal(t, "def-val", ConfStringFrom(vp, vd, "main.str", "fallback"))
-	require.False(t, confBool(vp, vd, "main.flag", true))
-	require.Equal(t, 0, confInt(vp, vd, "main.num", 99))
+	require.False(t, confBoolLocked(vp, vd, "main.flag", true))
+	require.Equal(t, 0, confIntLocked(vp, vd, "main.num", 99))
 
 	vp.Set("main.str", "prof-val")
 	require.Equal(t, "prof-val", ConfStringFrom(vp, vd, "main.str", "fallback"))
@@ -82,4 +83,44 @@ func TestProfileCopyToUseAndDeleteInIsolatedDir(t *testing.T) {
 
 	require.NoError(t, Delete("staging"))
 	require.NotContains(t, AllNonDefaultNames(), "staging")
+}
+
+func TestProfilesConcurrentAccessNoDeadlockOrRace(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "profiles"), 0o755))
+	oldDefault, oldProfile, oldName, oldDefDir := vDefault, vProfile, currentName, defaultConfigDir
+	vDefault, vProfile, currentName, defaultConfigDir = viper.New(), nil, "", ""
+	t.Cleanup(func() {
+		vDefault, vProfile, currentName, defaultConfigDir = oldDefault, oldProfile, oldName, oldDefDir
+	})
+
+	require.NoError(t, ReadDefaultConfig(dir))
+	require.NoError(t, CopyToAndUse("worker"))
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				_ = Current()
+				_ = CurrentName()
+				_ = Default()
+				_ = ConfKeyExists("main.dark-mode")
+				_ = ConfString("main.theme", "default")
+				_ = ConfBool("main.dark-mode", true)
+				_ = ConfInt("main.disk-cache-size-mb", 10)
+				_ = ConfStringSlice("main.recent-filters", nil)
+				if id == 0 {
+					_ = SetConfErr("main.theme", "nord")
+					if i%2 == 0 {
+						_ = Use("default")
+					} else {
+						_ = Use("worker")
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

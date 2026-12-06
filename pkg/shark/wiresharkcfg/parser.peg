@@ -4,8 +4,8 @@
 //
 // This peg file should be compiled with something like this:
 //
-// go get github.com/mna/pigeon@f3db42a
-// cd termshark/share/wiresharkcfg/
+// go install github.com/mna/pigeon@f3db42a
+// cd pkg/shark/wiresharkcfg/
 // pigeon parser.peg > parser.go
 //
 
@@ -20,7 +20,6 @@ import (
         "fmt"
         "strconv"
         "errors"
-        "io/ioutil"
         "bytes"
         "unicode/utf8"
 	log "github.com/sirupsen/logrus"

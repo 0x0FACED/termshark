@@ -12,18 +12,15 @@ import (
 	"sync"
 
 	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
 )
 
 //======================================================================
 
-var Goroutinewg *sync.WaitGroup
-
-//======================================================================
-
-type ILoaderCmds interface {
-	Convs(pcapfile string, convs []string, filter string, abs bool, resolve bool) pcap.IPcapCommand
+type LoaderCmds interface {
+	Convs(pcapfile string, convs []string, filter string, abs bool, resolve bool) pcap.PcapCommand
 }
 
 type commands struct{}
@@ -32,9 +29,9 @@ func MakeCommands() commands {
 	return commands{}
 }
 
-var _ ILoaderCmds = commands{}
+var _ LoaderCmds = commands{}
 
-func (c commands) Convs(pcapfile string, convs []string, filter string, abs bool, resolve bool) pcap.IPcapCommand {
+func (c commands) Convs(pcapfile string, convs []string, filter string, abs bool, resolve bool) pcap.PcapCommand {
 	args := []string{"-q", "-r", pcapfile}
 	if abs {
 		args = append(args, "-t", "a")
@@ -56,7 +53,8 @@ func (c commands) Convs(pcapfile string, convs []string, filter string, abs bool
 //======================================================================
 
 type Loader struct {
-	cmds ILoaderCmds
+	cmds    LoaderCmds
+	tracker *lifecycle.Tracker
 
 	SuppressErrors bool // if true, don't report process errors e.g. at shutdown
 
@@ -66,12 +64,13 @@ type Loader struct {
 	convsCtx      context.Context
 	convsCancelFn context.CancelFunc
 
-	convsCmd pcap.IPcapCommand
+	convsCmd pcap.PcapCommand
 }
 
-func NewLoader(cmds ILoaderCmds, ctx context.Context) *Loader {
+func NewLoader(cmds LoaderCmds, ctx context.Context, trackers ...*lifecycle.Tracker) *Loader {
 	res := &Loader{
-		cmds: cmds,
+		cmds:    cmds,
+		tracker: lifecycle.First(trackers...),
 	}
 	res.mainCtx, res.mainCancelFn = context.WithCancel(ctx)
 	return res
@@ -85,19 +84,19 @@ func (c *Loader) StopLoad() {
 
 //======================================================================
 
-type IConvsCallbacks interface {
+type Callbacks interface {
 	OnData(data string)
 	AfterDataEnd(success bool)
 }
 
-func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
+func (c *Loader) StartLoad(pcap string, convs []string, filter string, abs bool, resolve bool, runner pcap.MainRunner, cb Callbacks) {
 	c.convsCtx, c.convsCancelFn = context.WithCancel(c.mainCtx)
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		c.loadConvAsync(pcap, convs, filter, abs, resolve, runner, cb)
-	}, Goroutinewg)
+	})
 }
 
-func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, runner pcap.IMainRunner, cb IConvsCallbacks) {
+func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs bool, resolve bool, runner pcap.MainRunner, cb Callbacks) {
 
 	var monWg sync.WaitGroup
 	success := false
@@ -123,11 +122,12 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 	}()
 
 	c.convsCmd = c.cmds.Convs(pcapf, convs, filter, abs, resolve)
+	pcap.AttachTracker(c.convsCmd, c.tracker)
 
 	termChan := make(chan error)
 	monWg.Add(1)
 
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		defer monWg.Done()
 		var err error
 		cmd := c.convsCmd
@@ -171,7 +171,7 @@ func (c *Loader) loadConvAsync(pcapf string, convs []string, filter string, abs 
 				break loop
 			}
 		}
-	}, Goroutinewg)
+	})
 
 	convsOut, err := c.convsCmd.StdoutReader()
 	if err != nil {

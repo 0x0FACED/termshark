@@ -9,18 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/0x0FACED/termshark/v2/pkg/capinfo"
-	"github.com/0x0FACED/termshark/v2/pkg/convs"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
-	"github.com/0x0FACED/termshark/v2/pkg/streams"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +28,7 @@ type fakeCapinfoCmds struct {
 	calls int
 }
 
-func (f *fakeCapinfoCmds) Capinfo(string) pcap.IPcapCommand {
+func (f *fakeCapinfoCmds) Capinfo(string) pcap.PcapCommand {
 	f.calls++
 	return newStaticPcapCmd("mock-capinfos", f.data)
 }
@@ -42,7 +38,7 @@ type fakeConvsCmds struct {
 	calls int
 }
 
-func (f *fakeConvsCmds) Convs(string, []string, string, bool, bool) pcap.IPcapCommand {
+func (f *fakeConvsCmds) Convs(string, []string, string, bool, bool) pcap.PcapCommand {
 	f.calls++
 	return newStaticPcapCmd("mock-convs", f.data)
 }
@@ -52,11 +48,11 @@ type fakeStreamCmds struct {
 	indexerXML string
 }
 
-func (f *fakeStreamCmds) Stream(string, string, int) pcap.IPcapCommand {
+func (f *fakeStreamCmds) Stream(string, string, int) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-stream", f.streamOut)
 }
 
-func (f *fakeStreamCmds) Indexer(string, string, int) pcap.IPcapCommand {
+func (f *fakeStreamCmds) Indexer(string, string, int) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-indexer", f.indexerXML)
 }
 
@@ -76,13 +72,8 @@ func pumpRunnerUntil(t *testing.T, m *Model, cond func() bool) {
 }
 
 func TestCapinfoOverlayLoadsScrollsAndCaches(t *testing.T) {
-	var workers sync.WaitGroup
-	oldWG, oldCapWG, oldSumWG := pcap.Goroutinewg, capinfo.Goroutinewg, summary.Goroutinewg
-	pcap.Goroutinewg, capinfo.Goroutinewg, summary.Goroutinewg = &workers, &workers, &workers
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, capinfo.Goroutinewg, summary.Goroutinewg = oldWG, oldCapWG, oldSumWG
-	})
+	workers := lifecycle.New()
+	t.Cleanup(workers.Wait)
 
 	tmpPcap := filepath.Join(t.TempDir(), "sample.pcap")
 	require.NoError(t, os.WriteFile(tmpPcap, []byte("pcap"), 0644))
@@ -92,6 +83,7 @@ func TestCapinfoOverlayLoadsScrollsAndCaches(t *testing.T) {
 	}
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "sample.pcap",
+		Opts:        pcap.Options{Tracker: workers},
 		CapinfoCmds: capCmds,
 	})
 	defer m.Close()
@@ -118,13 +110,8 @@ func TestCapinfoOverlayLoadsScrollsAndCaches(t *testing.T) {
 }
 
 func TestConvsOverlayParsesSortsAndPreparesOrAppliesFilter(t *testing.T) {
-	var workers sync.WaitGroup
-	oldWG, oldConvWG, oldSumWG := pcap.Goroutinewg, convs.Goroutinewg, summary.Goroutinewg
-	pcap.Goroutinewg, convs.Goroutinewg, summary.Goroutinewg = &workers, &workers, &workers
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, convs.Goroutinewg, summary.Goroutinewg = oldWG, oldConvWG, oldSumWG
-	})
+	workers := lifecycle.New()
+	t.Cleanup(workers.Wait)
 
 	tmpPcap := filepath.Join(t.TempDir(), "convs.pcap")
 	require.NoError(t, os.WriteFile(tmpPcap, []byte("pcap"), 0644))
@@ -140,6 +127,7 @@ func TestConvsOverlayParsesSortsAndPreparesOrAppliesFilter(t *testing.T) {
 	convCmds := &fakeConvsCmds{data: rawConvs}
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "convs.pcap",
+		Opts:        pcap.Options{Tracker: workers},
 		ConvsCmds:   convCmds,
 	})
 	defer m.Close()
@@ -170,14 +158,7 @@ func TestConvsOverlayParsesSortsAndPreparesOrAppliesFilter(t *testing.T) {
 }
 
 func TestStreamOverlayFormatsDirectionsAndPacketJump(t *testing.T) {
-	var workers sync.WaitGroup
-	oldWG, oldStreamWG, oldSumWG, oldOps := pcap.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 16)
-	pcap.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, &workers, opsCh
-	t.Cleanup(func() {
-		workers.Wait()
-		pcap.Goroutinewg, streams.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldStreamWG, oldSumWG, oldOps
-	})
+	workers, opsCh := setupTrackerOps(t, 16)
 
 	tmpPcap := filepath.Join(t.TempDir(), "stream.pcap")
 	require.NoError(t, os.WriteFile(tmpPcap, []byte("pcap"), 0644))
@@ -203,6 +184,7 @@ func TestStreamOverlayFormatsDirectionsAndPacketJump(t *testing.T) {
 	m := NewModel(context.Background(), RunOptions{
 		SourceLabel: "stream.pcap",
 		StreamCmds:  stCmds,
+		Opts:        pcap.Options{Tracker: workers},
 		OpsChan:     opsCh,
 	})
 	defer m.Close()

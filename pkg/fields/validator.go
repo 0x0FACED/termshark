@@ -14,31 +14,31 @@ import (
 
 //======================================================================
 
-// IValidator validates Wireshark display filter expressions asynchronously or synchronously.
-type IValidator interface {
-	SetValid(cb IValidateCB)
-	SetInvalid(cb IValidateCB)
-	SetKilled(cb IValidateCB)
-	SetEmpty(cv IValidateCB)
+// Validator validates Wireshark display filter expressions asynchronously or synchronously.
+type Validator interface {
+	SetValid(cb ValidateCallback)
+	SetInvalid(cb ValidateCallback)
+	SetKilled(cb ValidateCallback)
+	SetEmpty(cv ValidateCallback)
 	Kill() (bool, error)
 	Validate(filter string)
 }
 
-// IValidateCB receives the validated display filter string.
-type IValidateCB interface {
+// ValidateCallback receives the validated display filter string.
+type ValidateCallback interface {
 	Call(filter string)
 }
 
-// ValidateCBFunc adapts a plain function to IValidateCB.
-type ValidateCBFunc func(filter string)
+// ValidateCallbackFunc adapts a plain function to ValidateCallback.
+type ValidateCallbackFunc func(filter string)
 
-func (f ValidateCBFunc) Call(filter string) {
+func (f ValidateCallbackFunc) Call(filter string) {
 	if f != nil {
 		f(filter)
 	}
 }
 
-// PrefixCompleterCallbackFunc adapts a plain function to IPrefixCompleterCallback.
+// PrefixCompleterCallbackFunc adapts a plain function to PrefixCompleterCallback.
 type PrefixCompleterCallbackFunc func(completions []string)
 
 func (f PrefixCompleterCallbackFunc) Call(completions []string) {
@@ -49,10 +49,10 @@ func (f PrefixCompleterCallbackFunc) Call(completions []string) {
 
 // DisplayFilterValidator runs tshark against an empty pcap to check display filter syntax.
 type DisplayFilterValidator struct {
-	Valid     IValidateCB
-	Invalid   IValidateCB
-	KilledCB  IValidateCB
-	EmptyCB   IValidateCB
+	Valid     ValidateCallback
+	Invalid   ValidateCallback
+	KilledCB  ValidateCallback
+	EmptyCB   ValidateCallback
 	EmptyPcap string
 	Cmd       *exec.Cmd
 
@@ -60,21 +60,21 @@ type DisplayFilterValidator struct {
 	killed bool
 }
 
-var _ IValidator = (*DisplayFilterValidator)(nil)
+var _ Validator = (*DisplayFilterValidator)(nil)
 
-func (f *DisplayFilterValidator) SetValid(cb IValidateCB) {
+func (f *DisplayFilterValidator) SetValid(cb ValidateCallback) {
 	f.Valid = cb
 }
 
-func (f *DisplayFilterValidator) SetInvalid(cb IValidateCB) {
+func (f *DisplayFilterValidator) SetInvalid(cb ValidateCallback) {
 	f.Invalid = cb
 }
 
-func (f *DisplayFilterValidator) SetKilled(cb IValidateCB) {
+func (f *DisplayFilterValidator) SetKilled(cb ValidateCallback) {
 	f.KilledCB = cb
 }
 
-func (f *DisplayFilterValidator) SetEmpty(cb IValidateCB) {
+func (f *DisplayFilterValidator) SetEmpty(cb ValidateCallback) {
 	f.EmptyCB = cb
 }
 

@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/stretchr/testify/require"
 )
 
@@ -256,7 +256,7 @@ func TestTSharkCancelOfflineDetails(t *testing.T) {
 	})
 }
 
-func loadStage2Fixture(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
+func loadStage2Fixture(t *testing.T, cmds LoaderCmds) *tsharkTestLoader {
 	t.Helper()
 	h := newTSharkTestLoader(t, cmds)
 	load := newTSharkCallbacks(t, PsmlCode)
@@ -287,7 +287,7 @@ type gatedStage2Commands struct {
 	releaseBuild <-chan struct{}
 }
 
-func (c *gatedStage2Commands) Pdml(source, filter string) IPcapCommand {
+func (c *gatedStage2Commands) Pdml(source, filter string) PcapCommand {
 	if c.pdml == nil {
 		return c.Commands.Pdml(source, filter)
 	}
@@ -300,7 +300,7 @@ func (c *gatedStage2Commands) Pdml(source, filter string) IPcapCommand {
 	return cmd
 }
 
-func (c *gatedStage2Commands) Pcap(source, filter string) IPcapCommand {
+func (c *gatedStage2Commands) Pcap(source, filter string) PcapCommand {
 	if c.pcap == nil {
 		return c.Commands.Pcap(source, filter)
 	}
@@ -370,18 +370,18 @@ type gatedPsmlCommands struct {
 	release <-chan struct{}
 }
 
-func (c gatedPsmlCommands) Psml(source interface{}, filter string) IPcapCommand {
+func (c gatedPsmlCommands) Psml(source interface{}, filter string) PcapCommand {
 	return gatedPsmlCommand{c.Commands.Psml(source, filter), c.started, c.release}
 }
 
 type gatedPsmlCommand struct {
-	IPcapCommand
+	PcapCommand
 	started chan<- struct{}
 	release <-chan struct{}
 }
 
 func (c gatedPsmlCommand) Start() error {
-	if err := c.IPcapCommand.Start(); err != nil {
+	if err := c.PcapCommand.Start(); err != nil {
 		return err
 	}
 	close(c.started)
@@ -400,7 +400,7 @@ type tsharkTestLoader struct {
 	runner queuedTSharkRunner
 }
 
-func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
+func newTSharkTestLoader(t *testing.T, cmds LoaderCmds) *tsharkTestLoader {
 	t.Helper()
 	_, err := exec.LookPath("tshark")
 	require.NoError(t, err, "the tshark build tag requires TShark on PATH")
@@ -412,12 +412,12 @@ func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
 	t.Setenv("WIRESHARK_CONFIG_DIR", home)
 	t.Setenv("LC_ALL", "C")
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := Goroutinewg, summary.Goroutinewg, OpsChan
-	Goroutinewg, summary.Goroutinewg, OpsChan = &workers, &workers, make(chan func(), 100)
+	workers := lifecycle.New()
+	oldOps := OpsChan
+	OpsChan = make(chan func(), 100)
 	runner := make(queuedTSharkRunner)
 	h := &tsharkTestLoader{
-		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner)},
+		PacketLoader: &PacketLoader{ParentLoader: NewPcapLoader(cmds, runner, Options{Tracker: workers})},
 		runner:       runner,
 	}
 	t.Cleanup(func() {
@@ -428,7 +428,7 @@ func newTSharkTestLoader(t *testing.T, cmds ILoaderCmds) *tsharkTestLoader {
 			close(stopped)
 		}()
 		h.pump(t, "loader shutdown", stopped, nil)
-		Goroutinewg, summary.Goroutinewg, OpsChan = oldWG, oldSummaryWG, oldOps
+		OpsChan = oldOps
 	})
 	return h
 }

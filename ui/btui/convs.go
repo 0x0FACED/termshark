@@ -39,10 +39,10 @@ type convsHandlers struct {
 	emit func(tea.Msg)
 }
 
-var _ convs.IConvsCallbacks = (*convsHandlers)(nil)
-var _ pcap.IBeforeBegin = (*convsHandlers)(nil)
-var _ pcap.IAfterEnd = (*convsHandlers)(nil)
-var _ pcap.IOnError = (*convsHandlers)(nil)
+var _ convs.Callbacks = (*convsHandlers)(nil)
+var _ pcap.BeginHandler = (*convsHandlers)(nil)
+var _ pcap.EndHandler = (*convsHandlers)(nil)
+var _ pcap.ErrorHandler = (*convsHandlers)(nil)
 
 func (h *convsHandlers) OnData(data string) {
 	h.emit(convsDataMsg{gen: h.gen, data: data})
@@ -115,7 +115,7 @@ func (v *ConvsView) Stop() {
 	}
 }
 
-func (v *ConvsView) StartOrShow(pcapFile, displayFilter string, cmds convs.ILoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
+func (v *ConvsView) StartOrShow(pcapFile, displayFilter string, cmds convs.LoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
 	if pcapFile == "" {
 		return "No pcap loaded."
 	}
@@ -135,7 +135,7 @@ func (v *ConvsView) StartOrShow(pcapFile, displayFilter string, cmds convs.ILoad
 	return v.Reload(pcapFile, displayFilter, cmds, runner, parentLoader)
 }
 
-func (v *ConvsView) Reload(pcapFile, displayFilter string, cmds convs.ILoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
+func (v *ConvsView) Reload(pcapFile, displayFilter string, cmds convs.LoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
 	if pcapFile == "" {
 		return "No pcap loaded."
 	}
@@ -159,7 +159,7 @@ func (v *ConvsView) Reload(pcapFile, displayFilter string, cmds convs.ILoaderCmd
 	if cmds == nil {
 		cmds = convs.MakeCommands()
 	}
-	v.Loader = convs.NewLoader(cmds, parentLoader.Context())
+	v.Loader = convs.NewLoader(cmds, parentLoader.Context(), parentLoader.Tracker())
 	v.Loader.StartLoad(
 		pcapFile,
 		[]string{"eth", "ip", "ipv6", "udp", "tcp"},

@@ -6,10 +6,10 @@ package confwatcher
 import (
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,15 +17,10 @@ func TestConfigWatcherDetectsChangesAndClosesCleanly(t *testing.T) {
 	cfgFile := filepath.Join(t.TempDir(), "termshark.toml")
 	require.NoError(t, os.WriteFile(cfgFile, []byte("[main]\n"), 0644))
 
-	var wg sync.WaitGroup
-	oldWG := Goroutinewg
-	Goroutinewg = &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg = oldWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
-	cw, err := newForPath(cfgFile)
+	cw, err := newForPath(cfgFile, tr)
 	require.NoError(t, err)
 	require.NotNil(t, cw)
 	t.Cleanup(func() {
@@ -44,34 +39,24 @@ func TestConfigWatcherDetectsChangesAndClosesCleanly(t *testing.T) {
 func TestConfigWatcherMissingFileDoesNotPanic(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist.toml")
 
-	var wg sync.WaitGroup
-	oldWG := Goroutinewg
-	Goroutinewg = &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg = oldWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
-	cw, err := newForPath(missing)
+	cw, err := newForPath(missing, tr)
 	require.NoError(t, err)
 	require.NotNil(t, cw)
 	cw.Close()
-	wg.Wait()
+	tr.Wait()
 }
 
 func TestConfigWatcherClosesWithoutDeadlockWhenUnreadEventsExist(t *testing.T) {
 	cfgFile := filepath.Join(t.TempDir(), "termshark.toml")
 	require.NoError(t, os.WriteFile(cfgFile, []byte("[main]\n"), 0644))
 
-	var wg sync.WaitGroup
-	oldWG := Goroutinewg
-	Goroutinewg = &wg
-	t.Cleanup(func() {
-		wg.Wait()
-		Goroutinewg = oldWG
-	})
+	tr := lifecycle.New()
+	t.Cleanup(tr.Wait)
 
-	cw, err := newForPath(cfgFile)
+	cw, err := newForPath(cfgFile, tr)
 	require.NoError(t, err)
 	require.NotNil(t, cw)
 

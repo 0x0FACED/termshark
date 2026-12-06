@@ -42,8 +42,8 @@ func TestPacketSources(t *testing.T) {
 	require.False(t, CanRestart(pipe))
 	require.Equal(t, "<stdin>", UIName(pipe))
 
-	all := []IPacketSource{fs, is, fifo, pipe}
-	require.Equal(t, []IPacketSource{fs}, FileSystemSources(all))
+	all := []PacketSource{fs, is, fifo, pipe}
+	require.Equal(t, []PacketSource{fs}, FileSystemSources(all))
 	require.Equal(t, []string{"a.pcap", "eth0", "in.fifo", "stdin"}, SourcesNames(all))
 	require.Equal(t, "a.pcap + eth0 + in.fifo + stdin", SourcesString(all))
 }

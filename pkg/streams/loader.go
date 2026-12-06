@@ -15,19 +15,16 @@ import (
 	"sync/atomic"
 
 	"github.com/0x0FACED/termshark/v2"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	log "github.com/sirupsen/logrus"
 )
 
 //======================================================================
 
-var Goroutinewg *sync.WaitGroup
-
-//======================================================================
-
-type ILoaderCmds interface {
-	Stream(pcap string, proto string, idx int) pcap.IPcapCommand
-	Indexer(pcap string, proto string, idx int) pcap.IPcapCommand
+type LoaderCmds interface {
+	Stream(pcap string, proto string, idx int) pcap.PcapCommand
+	Indexer(pcap string, proto string, idx int) pcap.PcapCommand
 }
 
 type commands struct{}
@@ -36,15 +33,15 @@ func MakeCommands() commands {
 	return commands{}
 }
 
-var _ ILoaderCmds = commands{}
+var _ LoaderCmds = commands{}
 
-func (c commands) Stream(pcapfile string, proto string, idx int) pcap.IPcapCommand {
+func (c commands) Stream(pcapfile string, proto string, idx int) pcap.PcapCommand {
 	args := []string{"-r", pcapfile, "-q", "-z", fmt.Sprintf("follow,%s,raw,%d", proto, idx)}
 	return &pcap.Command{Cmd: exec.Command(termshark.TSharkBin(), args...)}
 }
 
 // startAt is zero-indexed
-func (c commands) Indexer(pcapfile string, proto string, idx int) pcap.IPcapCommand {
+func (c commands) Indexer(pcapfile string, proto string, idx int) pcap.PcapCommand {
 	args := []string{"-T", "pdml", "-r", pcapfile, "-Y", fmt.Sprintf("%s.stream eq %d", proto, idx)}
 	return &pcap.Command{Cmd: exec.Command(termshark.TSharkBin(), args...)}
 }
@@ -52,7 +49,8 @@ func (c commands) Indexer(pcapfile string, proto string, idx int) pcap.IPcapComm
 //======================================================================
 
 type Loader struct {
-	cmds ILoaderCmds
+	cmds    LoaderCmds
+	tracker *lifecycle.Tracker
 
 	SuppressErrors bool // if true, don't report process errors e.g. at shutdown
 	suppressErrors atomic.Bool
@@ -66,13 +64,14 @@ type Loader struct {
 	indexerCtx      context.Context // cancels the stream indexer (pdml) process
 	indexerCancelFn context.CancelFunc
 
-	streamCmd  pcap.IPcapCommand
-	indexerCmd pcap.IPcapCommand
+	streamCmd  pcap.PcapCommand
+	indexerCmd pcap.PcapCommand
 }
 
-func NewLoader(cmds ILoaderCmds, ctx context.Context) *Loader {
+func NewLoader(cmds LoaderCmds, ctx context.Context, trackers ...*lifecycle.Tracker) *Loader {
 	res := &Loader{
-		cmds: cmds,
+		cmds:    cmds,
+		tracker: lifecycle.First(trackers...),
 	}
 	res.mainCtx, res.mainCancelFn = context.WithCancel(ctx)
 	return res
@@ -92,36 +91,31 @@ func (c *Loader) StopLoad() {
 
 //======================================================================
 
-type ITrackPayload interface {
+type PayloadTracker interface {
 	TrackPayloadPacket(packet int)
 }
 
-type IIndexerCallbacks interface {
-	IOnStreamChunk
-	ITrackPayload
+type IndexerCallbacks interface {
+	ChunkHandler
+	PayloadTracker
 	AfterIndexEnd(success bool)
 }
 
-func (c *Loader) StartLoad(pcap string, proto string, idx int, runner pcap.IMainRunner, cb IIndexerCallbacks) {
+func (c *Loader) StartLoad(pcap string, proto string, idx int, runner pcap.MainRunner, cb IndexerCallbacks) {
 	c.suppressErrors.Store(false)
 	c.streamCtx, c.streamCancelFn = context.WithCancel(c.mainCtx)
 	c.indexerCtx, c.indexerCancelFn = context.WithCancel(c.mainCtx)
 
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		c.loadStreamReassemblyAsync(pcap, proto, idx, runner, cb)
-	}, Goroutinewg)
+	})
 
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		c.startStreamIndexerAsync(pcap, proto, idx, cb)
-	}, Goroutinewg)
+	})
 }
 
-type ISavedData interface {
-	NumChunks() int
-	Chunk(i int) IChunk
-}
-
-func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, runner pcap.IMainRunner, cb interface{}) {
+func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, runner pcap.MainRunner, cb interface{}) {
 	var monWg sync.WaitGroup
 	defer func() {
 		monWg.Wait()
@@ -140,12 +134,13 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 	}()
 
 	c.streamCmd = c.cmds.Stream(pcapf, proto, idx)
+	pcap.AttachTracker(c.streamCmd, c.tracker)
 
 	termChan := make(chan error)
 	streamAborted := false
 
 	monWg.Add(1)
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		defer monWg.Done()
 		var err error
 		origCmd := c.streamCmd
@@ -189,7 +184,7 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 				break loop
 			}
 		}
-	}, Goroutinewg)
+	})
 
 	streamOut, err := c.streamCmd.StdoutReader()
 	if err != nil {
@@ -237,7 +232,7 @@ func (c *Loader) loadStreamReassemblyAsync(pcapf string, proto string, idx int, 
 	}()
 }
 
-func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb IIndexerCallbacks) {
+func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb IndexerCallbacks) {
 	res := false
 
 	var monWg sync.WaitGroup
@@ -256,6 +251,7 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 	}()
 
 	c.indexerCmd = c.cmds.Indexer(pcapf, proto, idx)
+	pcap.AttachTracker(c.indexerCmd, c.tracker)
 
 	streamOut, err := c.indexerCmd.StdoutReader()
 	if err != nil {
@@ -269,7 +265,7 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 	procWaitChan := make(chan error, 1)
 	monWg.Add(1)
 
-	termshark.TrackedGo(func() {
+	c.tracker.Go(func() {
 		defer monWg.Done()
 		var err error
 		cancelledChan := c.indexerCtx.Done()
@@ -315,7 +311,7 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 			}
 
 		}
-	}, Goroutinewg)
+	})
 
 	err = c.indexerCmd.Start()
 	if err != nil {
@@ -340,7 +336,7 @@ func (c *Loader) startStreamIndexerAsync(pcapf string, proto string, idx int, cb
 	}
 }
 
-func decodeStreamXml(streamOut io.Reader, proto string, ctx context.Context, cb ITrackPayload) bool {
+func decodeStreamXml(streamOut io.Reader, proto string, ctx context.Context, cb PayloadTracker) bool {
 	inTCP := false
 	inUDP := false
 	curPkt := 0

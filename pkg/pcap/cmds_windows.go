@@ -16,3 +16,7 @@ func (c *Command) Kill() error {
 	}
 	return c.Cmd.Process.Kill()
 }
+
+func (c *Command) SignalTerm() error {
+	return c.Kill()
+}

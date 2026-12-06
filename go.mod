@@ -5,39 +5,29 @@ go 1.26.0
 require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/adam-hanna/arrayOperations v0.2.6
 	github.com/antchfx/xmlquery v1.3.3
 	github.com/blang/semver v3.5.1+incompatible
 	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/creack/pty v1.1.15
 	github.com/flytam/filenamify v1.1.0
-	github.com/gcla/deep v1.0.2
-	github.com/gcla/gowid v1.4.1-0.20221101015339-ce29e21d2804
+	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gcla/tail v1.0.1-0.20190505190527-650e90873359
-	github.com/gcla/term v0.0.0-20220601234708-3e6af2ebff27
-	github.com/gdamore/tcell/v2 v2.5.0
 	github.com/hashicorp/golang-lru v0.5.4
 	github.com/jessevdk/go-flags v1.4.0
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
 	github.com/mattn/go-isatty v0.0.14
 	github.com/mattn/go-runewidth v0.0.30
-	github.com/mitchellh/go-homedir v1.1.0
 	github.com/mreiferson/go-snappystream v0.2.3
 	github.com/pkg/errors v0.9.1
 	github.com/psanford/wormhole-william v1.0.6-0.20210402190004-049df45b8d5a
-	github.com/rakyll/statik v0.1.7
-	github.com/shibukawa/configdir v0.0.0-20170330084843-e180dbdc8da0
 	github.com/sirupsen/logrus v1.7.0
 	github.com/spf13/viper v1.12.0
 	github.com/stretchr/testify v1.7.1
-	github.com/tevino/abool v1.2.0
-	gitlab.com/jonas.jasas/condchan v0.0.0-20190210165812-36637ad2b5bc
-	golang.org/x/sys v0.47.0
-	gopkg.in/fsnotify/fsnotify.v1 v1.4.7
+	github.com/xo/terminfo v1.0.0
 )
 
 require (
 	github.com/antchfx/xpath v1.1.11 // indirect
-	github.com/araddon/dateparse v0.0.0-20210207001429-0eec95c9db7e // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
@@ -45,12 +35,8 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/creack/pty v1.1.15 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
-	github.com/fsnotify/fsnotify v1.5.4 // indirect
-	github.com/gdamore/encoding v1.0.0 // indirect
 	github.com/gin-gonic/gin v1.7.0 // indirect
-	github.com/go-test/deep v1.0.2 // indirect
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/klauspost/compress v1.11.13 // indirect
@@ -67,13 +53,13 @@ require (
 	github.com/spf13/jwalterweatherman v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.5 // indirect
 	github.com/subosito/gotenv v1.3.0 // indirect
-	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/crypto v0.14.0 // indirect
 	golang.org/x/net v0.16.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/term v0.13.0 // indirect
+	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/text v0.13.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15 // indirect
+	gopkg.in/fsnotify/fsnotify.v1 v1.4.7 // indirect
 	gopkg.in/ini.v1 v1.66.4 // indirect
 	gopkg.in/tomb.v1 v1.0.0-20141024135613-dd632973f1e7 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect

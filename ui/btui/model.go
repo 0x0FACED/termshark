@@ -53,7 +53,7 @@ type RunOptions struct {
 	Signals           <-chan os.Signal
 	SourceLabel       string
 	PcapFile          string
-	IfaceSources      []pcap.IPacketSource
+	IfaceSources      []pcap.PacketSource
 	PickerInterfaces  []termshark.CaptureInterface
 	OnInterfaceChosen func(iface termshark.CaptureInterface) string
 	CaptureFilter     string
@@ -68,15 +68,15 @@ type RunOptions struct {
 	LayoutName        string
 	UsePagerExec      bool
 	WarmFields        bool
-	Cmds              pcap.ILoaderCmds
+	Cmds              pcap.LoaderCmds
 	Opts              pcap.Options
 	Loader            *pcap.PacketLoader
 	OpsChan           <-chan func()
-	Validator         fields.IValidator
-	Completer         fields.IPrefixCompleter
-	CapinfoCmds       capinfo.ILoaderCmds
-	ConvsCmds         convs.ILoaderCmds
-	StreamCmds        streams.ILoaderCmds
+	Validator         fields.Validator
+	Completer         fields.PrefixCompleter
+	CapinfoCmds       capinfo.LoaderCmds
+	ConvsCmds         convs.LoaderCmds
+	StreamCmds        streams.LoaderCmds
 	CopyExec          CopyExecFunc
 }
 
@@ -161,7 +161,7 @@ func NewModel(parentCtx context.Context, opts RunOptions) *Model {
 	if loader == nil {
 		cmds := opts.Cmds
 		if cmds == nil {
-			cmds = pcap.PcapCmds
+			cmds = pcap.MakeCommands(nil, nil, nil, nil, false)
 		}
 		loader = &pcap.PacketLoader{
 			ParentLoader: pcap.NewPcapLoader(cmds, runner, opts.Opts),
@@ -223,7 +223,7 @@ func NewModel(parentCtx context.Context, opts RunOptions) *Model {
 	return m
 }
 
-// Runner returns the UI-free pcap.IMainRunner wired into this model.
+// Runner returns the UI-free pcap.MainRunner wired into this model.
 func (m *Model) Runner() *Runner {
 	return m.runner
 }
@@ -322,7 +322,7 @@ func (m *Model) applyFilterCmd(expr string) tea.Cmd {
 
 func (m *Model) startCaptureFromPicker(iface termshark.CaptureInterface) {
 	m.PickingInterface = false
-	m.opts.IfaceSources = []pcap.IPacketSource{pcap.InterfaceSource{Iface: iface.Name}}
+	m.opts.IfaceSources = []pcap.PacketSource{pcap.InterfaceSource{Iface: iface.Name}}
 	m.SourceLabel = iface.Name
 	tmp := ""
 	if m.opts.OnInterfaceChosen != nil {
@@ -738,7 +738,7 @@ func (m *Model) syncSelectedDetails() {
 	pdmlChanged := m.loadedRow != origRow || (!m.loadedPdmlDone && havePdmlNow)
 	pcapChanged := m.loadedRow != origRow || (!m.loadedPcapDone && havePcapNow)
 
-	var pktHandle pcap.IPdmlPacket
+	var pktHandle pcap.PdmlEntry
 	if pdmlChanged && havePdmlNow {
 		pktHandle = entry.Pdml[idx]
 	}
@@ -758,6 +758,7 @@ func (m *Model) syncSelectedDetails() {
 			m.Tree.EnsureVisible(treeH)
 			m.loadedPdmlDone = true
 		} else {
+			m.loadedPdmlDone = false
 			m.Tree.Clear("Loading packet structure...")
 		}
 	}
@@ -767,6 +768,7 @@ func (m *Model) syncSelectedDetails() {
 			m.Hex.SetPacket(rawHex, m.Tree.CurrentLayers(), hexH)
 			m.loadedPcapDone = true
 		} else {
+			m.loadedPcapDone = false
 			m.Hex.Clear("Loading packet bytes...")
 		}
 	} else if pdmlChanged && m.loadedPcapDone {
@@ -820,7 +822,7 @@ func (m *Model) processPdmlRequests() {
 	m.cacheReqs = pcap.ProcessPdmlRequests(m.cacheReqs, m.Loader.ParentLoader, m.Loader.PdmlLoader, m.handlers)
 }
 
-func decodePdmlPacketHandle(h pcap.IPdmlPacket) *pdmltree.Model {
+func decodePdmlPacketHandle(h pcap.PdmlEntry) *pdmltree.Model {
 	if h == nil {
 		return nil
 	}
@@ -1036,8 +1038,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		m.Chords.PartialCtrlWCmd = true
 		return false, nil
 	case "x", "ctrl+e":
-		if m.isCapturingOrLoading() {
+		if !m.captureStopped && m.isCapturingOrLoading() {
 			m.stopCapture()
+		} else if m.captureStopped && !m.isCapturingOrLoading() && m.canResumeCapture() {
+			return false, m.resumeCaptureCmd()
 		}
 		return false, nil
 	case "c":
@@ -1099,9 +1103,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			m.Table.ToggleSort(listH)
 			m.syncSelectedDetails()
 		case "a":
-			if m.Table.ToggleAutoScroll(listH) {
-				m.syncSelectedDetails()
-			}
+			m.Table.ToggleAutoScroll(listH)
+			m.syncSelectedDetails()
 		case "pgup", "ctrl+u":
 			step := listH / 2
 			if step < 1 {
@@ -1497,7 +1500,15 @@ func (m *Model) renderFooter(width int) string {
 				autoLabel = "a: Autoscroll: on"
 			}
 			if m.isInterfaceSource() {
-				help = autoLabel + " | x: stop | /: filter | :: palette | |: layout | \\: zoom | y: copy | I/V/F: tools | ?: help | q/ZZ: quit"
+				stopLabel := "x: stop"
+				if m.canResumeCapture() {
+					if m.captureStopped && !m.isCapturingOrLoading() {
+						stopLabel = "x: resume | R: restart"
+					} else if !m.captureStopped && m.isCapturingOrLoading() {
+						stopLabel = "x: pause"
+					}
+				}
+				help = autoLabel + " | " + stopLabel + " | /: filter | :: palette | |: layout | \\: zoom | y: copy | I/V/F: tools | ?: help | q/ZZ: quit"
 			} else {
 				help = "/: filter | :: palette | " + autoLabel + " | |: layout | \\: zoom | y: copy | I/V/F: tools | ?: help | q/ZZ: quit"
 			}
@@ -1537,13 +1548,58 @@ func (m *Model) isCapturingOrLoading() bool {
 		(m.Loader.InterfaceLoader != nil && m.Loader.InterfaceLoader.IsLoading())
 }
 
+func (m *Model) canResumeCapture() bool {
+	if m.Loader == nil || m.Loader.ParentLoader == nil || len(m.opts.IfaceSources) == 0 {
+		return false
+	}
+	if srcs := m.Loader.PacketSources(); len(srcs) > 0 {
+		for _, psrc := range srcs {
+			if psrc == nil || !psrc.IsInterface() {
+				return false
+			}
+		}
+		return true
+	}
+	for _, psrc := range m.opts.IfaceSources {
+		if !pcap.CanRestart(psrc) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Model) stopCapture() {
 	if m.Loader == nil || m.Loader.ParentLoader == nil {
 		return
 	}
 	m.captureStopped = true
+	if m.canResumeCapture() {
+		m.StatusText = "Pausing capture..."
+		m.Loader.PauseInterfaces(m.handlers)
+		return
+	}
 	m.StatusText = "Stopping capture..."
 	m.Loader.StopLoadPsmlAndIface(m.handlers)
+}
+
+func (m *Model) resumeCaptureCmd() tea.Cmd {
+	if !m.canResumeCapture() {
+		return nil
+	}
+	m.ErrorText = ""
+	m.captureStopped = false
+	m.StatusText = "Resuming capture..."
+	filterExpr := m.Filter.Applied
+	return func() tea.Msg {
+		m.Loader.ResumeInterfaces(
+			m.opts.IfaceSources,
+			m.opts.CaptureFilter,
+			filterExpr,
+			m.opts.IfaceTmpFile,
+			m.handlers,
+		)
+		return nil
+	}
 }
 
 func (m *Model) clearCaptureCmd() tea.Cmd {

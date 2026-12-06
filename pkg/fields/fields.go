@@ -155,12 +155,12 @@ type TSharkFields struct {
 	ser  *FieldsAndProtos
 }
 
-type IPrefixCompleterCallback interface {
+type PrefixCompleterCallback interface {
 	Call([]string)
 }
 
-type IPrefixCompleter interface {
-	Completions(prefix string, cb IPrefixCompleterCallback)
+type PrefixCompleter interface {
+	Completions(prefix string, cb PrefixCompleterCallback)
 }
 
 func New() *TSharkFields {
@@ -390,7 +390,7 @@ func fieldTypeLabel(ft FieldType) string {
 	}
 }
 
-func (t *TSharkFields) Completions(prefix string, cb IPrefixCompleterCallback) {
+func (t *TSharkFields) Completions(prefix string, cb PrefixCompleterCallback) {
 	var err error
 	res := make([]string, 0, 100)
 

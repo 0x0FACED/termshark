@@ -152,44 +152,19 @@ func TestPTYTermsharkDefaultBubbleTeaLoadResizeAndQuit(t *testing.T) {
 	require.NotContains(t, cap.PlainString(), "ERR (Esc to clear):")
 }
 
-func TestPTYTermsharkRollbackGowidAndNonTTYPassThru(t *testing.T) {
+func TestPTYTermsharkNonTTYPassThru(t *testing.T) {
 	bin := buildTestBinary(t)
 	absPcap, err := filepath.Abs(filepath.Join("..", "..", "pkg", "pcap", "testdata", "1.pcap"))
 	require.NoError(t, err)
 	env := isolatedTermsharkEnv(t)
 
-	// 1) Non-TTY stdout triggers --pass-thru=auto fallback to tshark without alt-screen.
+	// Non-TTY stdout triggers --pass-thru=auto fallback to tshark without alt-screen.
 	passCmd := exec.Command(bin, "-r", absPcap)
 	passCmd.Env = env
 	passOut, err := passCmd.Output()
 	require.NoError(t, err)
 	require.NotEmpty(t, passOut)
 	require.NotContains(t, string(passOut), "\x1b[?1049h")
-
-	// 2) Explicit --ui=gowid rollback flag runs and exits cleanly in a PTY via ZZ.
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	gowidCmd := exec.CommandContext(ctx, bin, "--ui=gowid", "-r", absPcap)
-	gowidCmd.Env = env
-
-	ptmx, err := pty.StartWithSize(gowidCmd, &pty.Winsize{Rows: 30, Cols: 100})
-	require.NoError(t, err)
-	defer ptmx.Close()
-
-	cap := &ptyCapture{}
-	readDone := make(chan struct{})
-	go func() {
-		defer close(readDone)
-		_, _ = io.Copy(cap, ptmx)
-	}()
-
-	waitForPTYContains(t, cap, 12*time.Second, "Frame 1:")
-	_, err = ptmx.Write([]byte("ZZ"))
-	require.NoError(t, err)
-
-	require.NoError(t, gowidCmd.Wait())
-	_ = ptmx.Close()
-	<-readDone
 }
 
 func TestPTYPipedStdinUsesControllingTTY(t *testing.T) {

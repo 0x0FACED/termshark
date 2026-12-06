@@ -5,5 +5,3 @@
 package system
 
 var CopyToClipboard = []string{"clip"}
-
-var OpenURL = []string{"explorer"}

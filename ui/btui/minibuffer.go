@@ -112,11 +112,11 @@ var setOptionDescs = map[string]string{
 	"disable-shark-fin":      "Disable animated shark fin icon (true/false)",
 	"disk-cache-size-mb":     "Max PDML disk cache size in MB",
 	"nopager":                "Clear custom pager command",
-	"noterm":                 "Clear custom copy-mode terminal command",
+	"noterm":                 "Clear custom TERM override",
 	"packet-colors":          "Colorize packet rows using Wireshark rules (on/off)",
 	"pager":                  "Pager command for :logs and :config",
 	"suppress-tshark-errors": "Hide transient tshark stderr popups (on/off)",
-	"term":                   "Terminal command for copy-command",
+	"term":                   "Override TERM setting (requires restart)",
 }
 
 func findCommandSpec(name string) (minibufferCommandSpec, bool) {
@@ -945,6 +945,14 @@ func (m *Model) execSetCommand(args []string) {
 		}
 	case 2:
 		switch args[1] {
+		case "copy-command":
+			configured := profiles.ConfStringSlice("main.copy-command", nil)
+			resolved := system.ResolveCopyCommand(configured)
+			if len(configured) == 0 {
+				m.StatusText = fmt.Sprintf("Copy command: auto (%s)", strings.Join(resolved, " "))
+			} else {
+				m.StatusText = fmt.Sprintf("Copy command: %s", strings.Join(resolved, " "))
+			}
 		case "noterm":
 			if del("main.term") {
 				m.StatusText = "Terminal type is now unset (requires restart)"

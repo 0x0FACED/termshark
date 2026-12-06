@@ -7,8 +7,6 @@ package system
 import (
 	"os"
 	"os/signal"
-
-	"github.com/gcla/gowid"
 )
 
 //======================================================================
@@ -31,10 +29,6 @@ func IsSigTSTP(sig os.Signal) bool {
 
 func IsSigCont(sig os.Signal) bool {
 	return false
-}
-
-func StopMyself() error {
-	return gowid.WithKVs(NotImplemented, map[string]interface{}{"feature": "SIGSTOP"})
 }
 
 //======================================================================

@@ -17,7 +17,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
-	"github.com/0x0FACED/termshark/v2/pkg/summary"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,7 +98,7 @@ type liveMockLoaderCmds struct {
 	hexOut     string
 }
 
-func (l *liveMockLoaderCmds) Iface(_ []string, _ string, tmpfile string) pcap.IBasicCommand {
+func (l *liveMockLoaderCmds) Iface(_ []string, _ string, tmpfile string) pcap.BasicCommand {
 	l.mu.Lock()
 	l.tmpFile = tmpfile
 	l.mu.Unlock()
@@ -127,11 +126,11 @@ func (l *liveMockLoaderCmds) Iface(_ []string, _ string, tmpfile string) pcap.IB
 	})
 }
 
-func (l *liveMockLoaderCmds) Tail(string) pcap.ITailCommand {
+func (l *liveMockLoaderCmds) Tail(string) pcap.TailCommand {
 	return newBlockingLiveCmd("mock-tail", 202, nil)
 }
 
-func (l *liveMockLoaderCmds) Psml(src interface{}, _ string) pcap.IPcapCommand {
+func (l *liveMockLoaderCmds) Psml(src interface{}, _ string) pcap.PcapCommand {
 	idx := l.psmlStarts.Add(1)
 	if _, isFile := src.(string); isFile {
 		// After TurnOffPipe(), filtering reads from tmpfile as a finite static command.
@@ -145,11 +144,11 @@ func (l *liveMockLoaderCmds) Psml(src interface{}, _ string) pcap.IPcapCommand {
 	})
 }
 
-func (l *liveMockLoaderCmds) Pdml(string, string) pcap.IPcapCommand {
+func (l *liveMockLoaderCmds) Pdml(string, string) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-pdml", l.pdmlXML)
 }
 
-func (l *liveMockLoaderCmds) Pcap(string, string) pcap.IPcapCommand {
+func (l *liveMockLoaderCmds) Pcap(string, string) pcap.PcapCommand {
 	return newStaticPcapCmd("mock-pcap", l.hexOut)
 }
 
@@ -202,10 +201,7 @@ func TestLiveCaptureCtrlCStopsThenQuitsAndSwitchesToSpoolFile(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("XDG_DATA_HOME", home)
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 32)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
+	workers, opsCh := setupTrackerOps(t, 32)
 
 	tmpSpool := filepath.Join(t.TempDir(), "live.pcap")
 	psmlOpen := `<psml><structure><section>No.</section><section>Info</section></structure>` +
@@ -222,17 +218,14 @@ func TestLiveCaptureCtrlCStopsThenQuitsAndSwitchesToSpoolFile(t *testing.T) {
 	defer cancel()
 
 	m := NewModel(ctx, RunOptions{
-		IfaceSources: []pcap.IPacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
 		IfaceTmpFile: tmpSpool,
 		AutoScroll:   true,
 		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
 		OpsChan:      opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	defer m.Close()
 
 	driver := &liveScriptDriver{inner: m}
 	p := tea.NewProgram(
@@ -261,10 +254,7 @@ func TestLiveControlsAutoScrollCtrlZAndRestart(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("XDG_DATA_HOME", home)
 
-	var workers sync.WaitGroup
-	oldWG, oldSummaryWG, oldOps := pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan
-	opsCh := make(chan func(), 32)
-	pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = &workers, &workers, opsCh
+	workers, opsCh := setupTrackerOps(t, 32)
 
 	tmpSpool := filepath.Join(t.TempDir(), "restart.pcap")
 	cmds := &liveMockLoaderCmds{
@@ -276,17 +266,14 @@ func TestLiveControlsAutoScrollCtrlZAndRestart(t *testing.T) {
 	}
 
 	m := NewModel(context.Background(), RunOptions{
-		IfaceSources: []pcap.IPacketSource{pcap.InterfaceSource{Iface: "eth0"}},
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "eth0"}},
 		IfaceTmpFile: tmpSpool,
 		AutoScroll:   false,
 		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
 		OpsChan:      opsCh,
 	})
-	t.Cleanup(func() {
-		m.Close()
-		workers.Wait()
-		pcap.Goroutinewg, summary.Goroutinewg, pcap.OpsChan = oldWG, oldSummaryWG, oldOps
-	})
+	defer m.Close()
 
 	// 1) Ctrl+Z returns tea.Suspend command.
 	quit, cmd := m.handleKey(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
@@ -308,7 +295,7 @@ func TestLiveControlsAutoScrollCtrlZAndRestart(t *testing.T) {
 
 	// 3) Pipe natural EOF transition sets TurnOffPipe cleanly when idle.
 	m2 := NewModel(context.Background(), RunOptions{
-		IfaceSources: []pcap.IPacketSource{pcap.FifoSource{Filename: "cap.fifo"}},
+		IfaceSources: []pcap.PacketSource{pcap.FifoSource{Filename: "cap.fifo"}},
 		IfaceTmpFile: tmpSpool,
 		Cmds:         cmds,
 		OpsChan:      opsCh,
@@ -332,4 +319,332 @@ func TestLiveControlsAutoScrollCtrlZAndRestart(t *testing.T) {
 	_, cCmd := m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	require.NotNil(t, cCmd)
 	require.Equal(t, "Clearing...", m.StatusText)
+}
+
+type stagedLiveCmds struct {
+	psmlPW    *io.PipeWriter
+	pdmlGate  chan struct{}
+	pdmlCalls atomic.Int32
+	pdmlXML1  string
+	pdmlXML2  string
+	hexOut1   string
+	hexOut2   string
+}
+
+func (s *stagedLiveCmds) Iface(_ []string, _ string, tmpfile string) pcap.BasicCommand {
+	return newBlockingLiveCmd("mock-iface", 401, func(c *liveFakeCmd) error {
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			_ = os.WriteFile(tmpfile, testClassicPcapBytes([]byte{0x45, 0x00, 0x00, 0x01}), 0o644)
+		}()
+		return nil
+	})
+}
+
+func (s *stagedLiveCmds) Tail(string) pcap.TailCommand {
+	return newBlockingLiveCmd("mock-tail", 402, nil)
+}
+
+func (s *stagedLiveCmds) Psml(interface{}, string) pcap.PcapCommand {
+	return newBlockingLiveCmd("mock-psml", 403, func(c *liveFakeCmd) error {
+		s.psmlPW = c.pw
+		go func() {
+			_, _ = io.WriteString(c.pw, `<psml><structure><section>No.</section><section>Info</section></structure><packet><section>1</section><section>First</section></packet>`)
+		}()
+		return nil
+	})
+}
+
+func (s *stagedLiveCmds) Pdml(string, string) pcap.PcapCommand {
+	n := s.pdmlCalls.Add(1)
+	if n == 1 {
+		return newStaticPcapCmd("mock-pdml-1", s.pdmlXML1)
+	}
+	return newBlockingLiveCmd("mock-pdml-2", 404, func(c *liveFakeCmd) error {
+		go func() {
+			<-s.pdmlGate
+			_, _ = io.WriteString(c.pw, s.pdmlXML2)
+			_ = c.pw.Close()
+			_ = c.Kill()
+		}()
+		return nil
+	})
+}
+
+func (s *stagedLiveCmds) Pcap(string, string) pcap.PcapCommand {
+	if s.pdmlCalls.Load() <= 1 {
+		return newStaticPcapCmd("mock-pcap-1", s.hexOut1)
+	}
+	return newStaticPcapCmd("mock-pcap-2", s.hexOut2)
+}
+
+func TestLiveAutoScrollDisableDoesNotStallPacketStructure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+
+	workers, opsCh := setupTrackerOps(t, 32)
+
+	cmds := &stagedLiveCmds{
+		pdmlGate: make(chan struct{}),
+		pdmlXML1: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet></pdml>`,
+		pdmlXML2: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet><packet><proto name="tcp" showname="TCP Packet 2" pos="0" size="4"></proto></packet></pdml>`,
+		hexOut1:  "0000  45 00 00 01  E...\n\n",
+		hexOut2:  "0000  45 00 00 01  E...\n\n0000  45 00 00 02  E...\n\n",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	m := NewModel(ctx, RunOptions{
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "eth0"}},
+		IfaceTmpFile: filepath.Join(t.TempDir(), "autoscroll.pcap"),
+		AutoScroll:   true,
+		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
+		OpsChan:      opsCh,
+	})
+	t.Cleanup(func() {
+		select {
+		case <-cmds.pdmlGate:
+		default:
+			close(cmds.pdmlGate)
+		}
+		m.Close()
+	})
+
+	type stepState struct {
+		step          int
+		sawLoadingMsg bool
+		sawUpdated    bool
+	}
+	st := &stepState{}
+	drv := &funcDriver{
+		inner: m,
+		onUpdate: func(msg tea.Msg, cmd tea.Cmd) tea.Cmd {
+			switch st.step {
+			case 0:
+				// Wait until packet 0 is loaded and rendered in Tree.
+				if len(m.Table.Rows) == 1 && m.loadedRow == 0 && m.loadedPdmlDone {
+					st.step = 1
+					// Emit packet 2 from live PSML stream.
+					_, _ = io.WriteString(cmds.psmlPW, `<packet><section>2</section><section>TCP New</section></packet>`)
+				}
+			case 1:
+				// AutoScroll jumped to row 1 while PDML for row 1 is still loading.
+				if len(m.Table.Rows) == 2 && m.Table.Selected == 1 && m.Tree.Message == "Loading packet structure..." {
+					st.sawLoadingMsg = true
+					st.step = 2
+					// User immediately hits 'a' to stop AutoScroll.
+					return tea.Batch(cmd, func() tea.Msg {
+						return tea.KeyPressMsg{Code: 'a', Text: "a"}
+					})
+				}
+			case 2:
+				if !m.Table.AutoScroll && m.Table.Selected == 1 {
+					st.step = 3
+					// Release PDML loader for packet 2 without changing selection.
+					close(cmds.pdmlGate)
+				}
+			case 3:
+				if m.Table.Selected == 1 && m.loadedPdmlDone && m.Tree.Message == "" &&
+					len(m.Tree.Rows) > 0 && strings.Contains(m.Tree.Rows[0].Label, "TCP Packet 2") {
+					st.sawUpdated = true
+					return tea.Quit
+				}
+			}
+			return cmd
+		},
+	}
+
+	p := tea.NewProgram(
+		drv,
+		tea.WithContext(ctx),
+		tea.WithoutRenderer(),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+		tea.WithWindowSize(110, 32),
+	)
+	_, err := p.Run()
+	require.NoError(t, err)
+	require.True(t, st.sawLoadingMsg)
+	require.True(t, st.sawUpdated)
+}
+
+type funcDriver struct {
+	inner    *Model
+	onUpdate func(msg tea.Msg, cmd tea.Cmd) tea.Cmd
+}
+
+func (d *funcDriver) Init() tea.Cmd { return d.inner.Init() }
+func (d *funcDriver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := d.inner.Update(msg)
+	return d, d.onUpdate(msg, cmd)
+}
+func (d *funcDriver) View() tea.View { return d.inner.View() }
+
+type pauseResumeCmds struct {
+	mu          sync.Mutex
+	ifaceStarts atomic.Int32
+	psmlStarts  atomic.Int32
+	psmlInitial string
+	psmlResumed string
+	pdmlXML     string
+	hexOut      string
+}
+
+func testClassicPcapBytes(payload []byte) []byte {
+	hdr := []byte{
+		0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x00, 0x04, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0xff, 0xff, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+	}
+	rec := make([]byte, 16+len(payload))
+	rec[8] = byte(len(payload))
+	rec[12] = byte(len(payload))
+	copy(rec[16:], payload)
+	return append(hdr, rec...)
+}
+
+func (l *pauseResumeCmds) Iface(_ []string, _ string, targetFile string) pcap.BasicCommand {
+	run := l.ifaceStarts.Add(1)
+	return newBlockingLiveCmd("mock-iface", 300+int(run), func(c *liveFakeCmd) error {
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			_ = os.WriteFile(targetFile, testClassicPcapBytes([]byte{0x45, 0x00, 0x00, byte(run)}), 0o644)
+		}()
+		return nil
+	})
+}
+
+func (l *pauseResumeCmds) Tail(string) pcap.TailCommand {
+	return newBlockingLiveCmd("mock-tail", 302, nil)
+}
+
+func (l *pauseResumeCmds) Psml(src interface{}, _ string) pcap.PcapCommand {
+	idx := l.psmlStarts.Add(1)
+	xmlBody := l.psmlInitial
+	if idx > 1 {
+		xmlBody = l.psmlResumed
+	}
+	if _, isFile := src.(string); isFile {
+		return newStaticPcapCmd("mock-psml-file", xmlBody)
+	}
+	return newBlockingLiveCmd("mock-psml-live", 310+int(idx), func(c *liveFakeCmd) error {
+		go func() {
+			_, _ = io.WriteString(c.pw, xmlBody)
+		}()
+		return nil
+	})
+}
+
+func (l *pauseResumeCmds) Pdml(string, string) pcap.PcapCommand {
+	return newStaticPcapCmd("mock-pdml", l.pdmlXML)
+}
+
+func (l *pauseResumeCmds) Pcap(string, string) pcap.PcapCommand {
+	return newStaticPcapCmd("mock-pcap", l.hexOut)
+}
+
+type pauseResumeDriver struct {
+	inner        *Model
+	step         int
+	pausedFooter string
+}
+
+func (d *pauseResumeDriver) Init() tea.Cmd { return d.inner.Init() }
+
+func (d *pauseResumeDriver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := d.inner.Update(msg)
+
+	switch d.step {
+	case 0:
+		if len(d.inner.Table.Rows) == 2 && d.inner.isCapturingOrLoading() {
+			d.step = 1
+			return d, tea.Batch(cmd, func() tea.Msg {
+				return tea.KeyPressMsg{Code: 'x', Text: "x"}
+			})
+		}
+	case 1:
+		if !d.inner.isCapturingOrLoading() && d.inner.captureStopped && len(d.inner.Table.Rows) == 2 {
+			d.pausedFooter = d.inner.renderFooter(120)
+			d.step = 2
+			return d, tea.Batch(cmd, func() tea.Msg {
+				return tea.KeyPressMsg{Code: 'x', Text: "x"}
+			})
+		}
+	case 2:
+		if len(d.inner.Table.Rows) == 3 && !d.inner.captureStopped {
+			d.step = 3
+			return d, tea.Batch(cmd, func() tea.Msg {
+				return tea.KeyPressMsg{Code: 'x', Text: "x"}
+			})
+		}
+	case 3:
+		if !d.inner.isCapturingOrLoading() && d.inner.captureStopped && len(d.inner.Table.Rows) == 3 {
+			d.step = 4
+			return d, tea.Quit
+		}
+	}
+	return d, cmd
+}
+
+func (d *pauseResumeDriver) View() tea.View { return d.inner.View() }
+
+func TestLivePauseAndResumeWithXPreservesPacketsAndAppendsNewOnes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+
+	workers, opsCh := setupTrackerOps(t, 32)
+
+	tmpSpool := filepath.Join(t.TempDir(), "pause_resume.pcap")
+	cmds := &pauseResumeCmds{
+		psmlInitial: `<psml><structure><section>No.</section><section>Info</section></structure>` +
+			`<packet><section>1</section><section>Pkt 1</section></packet>` +
+			`<packet><section>2</section><section>Pkt 2</section></packet>`,
+		psmlResumed: `<psml><structure><section>No.</section><section>Info</section></structure>` +
+			`<packet><section>1</section><section>Pkt 1</section></packet>` +
+			`<packet><section>2</section><section>Pkt 2</section></packet>` +
+			`<packet><section>3</section><section>Pkt 3</section></packet>`,
+		pdmlXML: samplePDMLTwoPackets,
+		hexOut:  "0000  45 00 01 bb  E...\n\n0000  45 80 00 35  E..5\n\n",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	m := NewModel(ctx, RunOptions{
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "wlan0"}},
+		IfaceTmpFile: tmpSpool,
+		AutoScroll:   true,
+		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
+		OpsChan:      opsCh,
+	})
+	defer m.Close()
+
+	driver := &pauseResumeDriver{inner: m}
+	p := tea.NewProgram(
+		driver,
+		tea.WithContext(ctx),
+		tea.WithoutRenderer(),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+		tea.WithWindowSize(120, 32),
+	)
+
+	_, err := p.Run()
+	require.NoError(t, err)
+	require.Equal(t, 4, driver.step)
+	require.Contains(t, driver.pausedFooter, "x: resume")
+	require.Len(t, m.Table.Rows, 3)
+	require.Equal(t, "Pkt 1", m.Table.Rows[0][0])
+	require.Equal(t, "Pkt 2", m.Table.Rows[1][0])
+	require.Equal(t, "Pkt 3", m.Table.Rows[2][0])
+	require.Equal(t, []int{1, 2, 3}, m.Table.FrameNums)
 }

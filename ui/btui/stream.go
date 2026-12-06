@@ -73,7 +73,7 @@ type streamHeaderMsg struct {
 
 type streamChunkMsg struct {
 	gen   uint64
-	chunk streams.IChunk
+	chunk streams.Chunk
 }
 
 type streamPayloadPktMsg struct {
@@ -101,18 +101,18 @@ type streamHandlers struct {
 	emit func(tea.Msg)
 }
 
-var _ streams.IOnStreamHeader = (*streamHandlers)(nil)
-var _ streams.IOnStreamChunk = (*streamHandlers)(nil)
-var _ streams.IIndexerCallbacks = (*streamHandlers)(nil)
-var _ pcap.IBeforeBegin = (*streamHandlers)(nil)
-var _ pcap.IAfterEnd = (*streamHandlers)(nil)
-var _ pcap.IOnError = (*streamHandlers)(nil)
+var _ streams.HeaderHandler = (*streamHandlers)(nil)
+var _ streams.ChunkHandler = (*streamHandlers)(nil)
+var _ streams.IndexerCallbacks = (*streamHandlers)(nil)
+var _ pcap.BeginHandler = (*streamHandlers)(nil)
+var _ pcap.EndHandler = (*streamHandlers)(nil)
+var _ pcap.ErrorHandler = (*streamHandlers)(nil)
 
 func (h *streamHandlers) OnStreamHeader(hdr streams.FollowHeader) {
 	h.emit(streamHeaderMsg{gen: h.gen, header: hdr})
 }
 
-func (h *streamHandlers) OnStreamChunk(chunk streams.IChunk) {
+func (h *streamHandlers) OnStreamChunk(chunk streams.Chunk) {
 	h.emit(streamChunkMsg{gen: h.gen, chunk: chunk})
 }
 
@@ -147,7 +147,7 @@ type streamKey struct {
 
 type streamChunkItem struct {
 	EntireIdx int
-	Chunk     streams.IChunk
+	Chunk     streams.Chunk
 }
 
 // StreamView manages TCP/UDP follow-stream reassembly and chunk navigation.
@@ -159,7 +159,7 @@ type StreamView struct {
 	PcapFile   string
 	CachedKey  streamKey
 	Header     streams.FollowHeader
-	Chunks     []streams.IChunk
+	Chunks     []streams.Chunk
 	PktIndices []int
 
 	Format        StreamFormat
@@ -207,7 +207,7 @@ func (v *StreamView) Stop() {
 	}
 }
 
-func (v *StreamView) StartOrShow(pcapFile, proto string, idx int, cmds streams.ILoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
+func (v *StreamView) StartOrShow(pcapFile, proto string, idx int, cmds streams.LoaderCmds, runner *Runner, parentLoader *pcap.ParentLoader) string {
 	if pcapFile == "" {
 		return "No pcap loaded."
 	}
@@ -245,7 +245,7 @@ func (v *StreamView) StartOrShow(pcapFile, proto string, idx int, cmds streams.I
 	if cmds == nil {
 		cmds = streams.MakeCommands()
 	}
-	v.Loader = streams.NewLoader(cmds, parentLoader.Context())
+	v.Loader = streams.NewLoader(cmds, parentLoader.Context(), parentLoader.Tracker())
 	v.Loader.StartLoad(pcapFile, proto, idx, runner, &streamHandlers{
 		gen:  v.Gen,
 		emit: runner.emit,
@@ -253,7 +253,7 @@ func (v *StreamView) StartOrShow(pcapFile, proto string, idx int, cmds streams.I
 	return ""
 }
 
-func (v *StreamView) AddChunk(ch streams.IChunk) {
+func (v *StreamView) AddChunk(ch streams.Chunk) {
 	if ch == nil {
 		return
 	}
@@ -369,7 +369,7 @@ func (v *StreamView) HandleKey(msg tea.KeyPressMsg, viewHeight int) StreamAction
 	return StreamAction{}
 }
 
-func (v *StreamView) chunkLineCount(ch streams.IChunk) int {
+func (v *StreamView) chunkLineCount(ch streams.Chunk) int {
 	data := ch.StreamData()
 	switch v.Format {
 	case StreamHex:
@@ -388,7 +388,7 @@ func (v *StreamView) chunkLineCount(ch streams.IChunk) int {
 	}
 }
 
-func (v *StreamView) formatChunkLines(ch streams.IChunk) []string {
+func (v *StreamView) formatChunkLines(ch streams.Chunk) []string {
 	var body string
 	switch v.Format {
 	case StreamHex:

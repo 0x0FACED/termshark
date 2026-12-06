@@ -6,21 +6,20 @@ package profiles
 
 import (
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"sync"
 
-	"github.com/shibukawa/configdir"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 )
 
 //======================================================================
 
-// The config is accessed by the main goroutine and pcap loading goroutines. So this
-// is an attempt to prevent warnings with the -race flag (though they are very likely
-// harmless)
+// The config is accessed by the main goroutine and pcap loading goroutines.
+// All reads and writes to the package globals and viper instances are
+// serialized via confMutex; exported functions acquire the lock and delegate
+// to *Locked helpers to avoid re-entrant locking deadlocks.
 var confMutex sync.Mutex
 
 // If this is non-nil, then the user has a profile loaded
@@ -37,18 +36,15 @@ func init() {
 
 //======================================================================
 
-// First is error, second is warning
+// ReadDefaultConfig loads the default termshark.toml from dir, creating it if needed.
 func ReadDefaultConfig(dir string) error {
 	confMutex.Lock()
+	defer confMutex.Unlock()
 	defaultConfigDir = dir
-	confMutex.Unlock()
-	return readConfig(vDefault, dir, "termshark", true)
+	return readConfigLocked(vDefault, dir, "termshark", true)
 }
 
-func readConfig(v *viper.Viper, dir string, base string, createIfNecessary bool) error {
-	confMutex.Lock()
-	defer confMutex.Unlock()
-
+func readConfigLocked(v *viper.Viper, dir string, base string, createIfNecessary bool) error {
 	var err error
 
 	v.SetConfigName(base) // no need to include file extension - looks for file called termshark.ini for example
@@ -75,38 +71,63 @@ func readConfig(v *viper.Viper, dir string, base string, createIfNecessary bool)
 }
 
 func Default() *viper.Viper {
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return vDefault
+}
+
+func currentLocked() *viper.Viper {
+	if vProfile != nil {
+		return vProfile
+	}
 	return vDefault
 }
 
 func Current() *viper.Viper {
-	if vProfile != nil {
-		return vProfile
-	}
-	return Default()
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return currentLocked()
 }
 
 func ConfKeyExists(name string) bool {
-	return ConfKeyExistsIn(Current(), name) || ConfKeyExistsIn(Default(), name)
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return confKeyExistsInLocked(currentLocked(), name) || confKeyExistsInLocked(vDefault, name)
 }
 
-func ConfKeyExistsIn(v *viper.Viper, name string) bool {
+func confKeyExistsInLocked(v *viper.Viper, name string) bool {
+	if v == nil {
+		return false
+	}
 	return v.Get(name) != nil
 }
 
+func ConfKeyExistsIn(v *viper.Viper, name string) bool {
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return confKeyExistsInLocked(v, name)
+}
+
 func ConfString(name string, def string) string {
-	return ConfStringFrom(Current(), Default(), name, def)
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return confStringFromLocked(currentLocked(), vDefault, name, def)
 }
 
 func ConfStringFrom(v *viper.Viper, vd *viper.Viper, name string, def string) string {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return confStringFromLocked(v, vd, name, def)
+}
+
+func confStringFromLocked(v *viper.Viper, vd *viper.Viper, name string, def string) string {
 	// Use GetString because viper will not allow deletion of keys; so I always
 	// use the assumption that "" is the same as unset for a string key; then
 	// I can fallback to the default map if the requested key's value is either ""
 	// or missing
 	if v != nil && v.GetString(name) != "" {
 		return v.GetString(name)
-	} else if vd.GetString(name) != "" {
+	} else if vd != nil && vd.GetString(name) != "" {
 		return vd.GetString(name)
 	} else {
 		return def
@@ -114,13 +135,15 @@ func ConfStringFrom(v *viper.Viper, vd *viper.Viper, name string, def string) st
 }
 
 func SetConf(name string, val interface{}) {
-	if err := SetConfInErr(Current(), name, val); err != nil {
+	if err := SetConfErr(name, val); err != nil {
 		log.Warnf("Could not save config key %s: %v", name, err)
 	}
 }
 
 func SetConfErr(name string, val interface{}) error {
-	return SetConfInErr(Current(), name, val)
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return setConfInErrLocked(currentLocked(), name, val)
 }
 
 func SetConfIn(v *viper.Viper, name string, val interface{}) {
@@ -132,48 +155,59 @@ func SetConfIn(v *viper.Viper, name string, val interface{}) {
 func SetConfInErr(v *viper.Viper, name string, val interface{}) error {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return setConfInErrLocked(v, name, val)
+}
+
+func setConfInErrLocked(v *viper.Viper, name string, val interface{}) error {
+	if v == nil {
+		return fmt.Errorf("no config loaded")
+	}
 	v.Set(name, val)
 	return v.WriteConfig()
 }
 
 func ConfStrings(name string) []string {
-	return confStrings(Current(), Default(), name)
-}
-
-func confStrings(v *viper.Viper, vd *viper.Viper, name string) []string {
 	confMutex.Lock()
 	defer confMutex.Unlock()
-	if v != nil && ConfKeyExistsIn(v, name) {
+	return confStringsLocked(currentLocked(), vDefault, name)
+}
+
+func confStringsLocked(v *viper.Viper, vd *viper.Viper, name string) []string {
+	if v != nil && confKeyExistsInLocked(v, name) {
 		return v.GetStringSlice(name)
-	} else {
+	} else if vd != nil {
 		return vd.GetStringSlice(name)
 	}
+	return nil
 }
 
 func DeleteConf(name string) {
-	if err := deleteConfErr(Current(), name); err != nil {
+	if err := DeleteConfErr(name); err != nil {
 		log.Warnf("Could not delete config key %s: %v", name, err)
 	}
 }
 
 func DeleteConfErr(name string) error {
-	return deleteConfErr(Current(), name)
-}
-
-func deleteConfErr(v *viper.Viper, name string) error {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return deleteConfErrLocked(currentLocked(), name)
+}
+
+func deleteConfErrLocked(v *viper.Viper, name string) error {
+	if v == nil {
+		return fmt.Errorf("no config loaded")
+	}
 	v.Set(name, "")
 	return v.WriteConfig()
 }
 
 func ConfInt(name string, def int) int {
-	return confInt(Current(), Default(), name, def)
-}
-
-func confInt(v *viper.Viper, vd *viper.Viper, name string, def int) int {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return confIntLocked(currentLocked(), vDefault, name, def)
+}
+
+func confIntLocked(v *viper.Viper, vd *viper.Viper, name string, def int) int {
 	if v != nil && v.Get(name) != nil {
 		return v.GetInt(name)
 	} else if vd != nil && vd.Get(name) != nil {
@@ -184,12 +218,12 @@ func confInt(v *viper.Viper, vd *viper.Viper, name string, def int) int {
 }
 
 func ConfBool(name string, def ...bool) bool {
-	return confBool(vProfile, vDefault, name, def...)
-}
-
-func confBool(v *viper.Viper, vd *viper.Viper, name string, def ...bool) bool {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return confBoolLocked(vProfile, vDefault, name, def...)
+}
+
+func confBoolLocked(v *viper.Viper, vd *viper.Viper, name string, def ...bool) bool {
 	if v != nil && v.Get(name) != nil {
 		return v.GetBool(name)
 	} else if vd != nil && vd.Get(name) != nil {
@@ -204,12 +238,18 @@ func confBool(v *viper.Viper, vd *viper.Viper, name string, def ...bool) bool {
 }
 
 func ConfStringSlice(name string, def []string) []string {
-	return ConfStringSliceFrom(vProfile, vDefault, name, def)
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return confStringSliceFromLocked(vProfile, vDefault, name, def)
 }
 
 func ConfStringSliceFrom(v *viper.Viper, vd *viper.Viper, name string, def []string) []string {
 	confMutex.Lock()
 	defer confMutex.Unlock()
+	return confStringSliceFromLocked(v, vd, name, def)
+}
+
+func confStringSliceFromLocked(v *viper.Viper, vd *viper.Viper, name string, def []string) []string {
 	var res []string
 	if v != nil {
 		res = v.GetStringSlice(name)
@@ -224,38 +264,51 @@ func ConfStringSliceFrom(v *viper.Viper, vd *viper.Viper, name string, def []str
 }
 
 func WriteConfigAs(name string) error {
-	return writeConfigAs(Current(), name)
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return writeConfigAsLocked(currentLocked(), name)
 }
 
-func writeConfigAs(v *viper.Viper, name string) error {
+func writeConfigAsLocked(v *viper.Viper, name string) error {
+	if v == nil {
+		return fmt.Errorf("no config loaded")
+	}
 	return v.WriteConfigAs(name)
 }
 
 func profilesDir() (string, error) {
 	confMutex.Lock()
-	defDir := defaultConfigDir
-	confMutex.Unlock()
-	if defDir != "" {
-		p := filepath.Join(defDir, "profiles")
+	defer confMutex.Unlock()
+	return profilesDirLocked()
+}
+
+func profilesDirLocked() (string, error) {
+	if defaultConfigDir != "" {
+		p := filepath.Join(defaultConfigDir, "profiles")
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
 			return p, nil
 		}
 	}
-	stdConf := configdir.New("", "termshark")
-	conf := stdConf.QueryFolderContainsFile("profiles")
-	if conf == nil {
-		return "", fmt.Errorf("Could not find profiles dir.")
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("Could not find profiles dir: %w", err)
 	}
-	dirs := stdConf.QueryFolders(configdir.Global)
-	return filepath.Join(dirs[0].Path, "profiles"), nil
+	p := filepath.Join(cfgDir, "termshark", "profiles")
+	if info, err := os.Stat(p); err == nil && info.IsDir() {
+		return p, nil
+	}
+	return "", fmt.Errorf("Could not find profiles dir.")
 }
 
 func CopyToAndUse(name string) error {
-	if Default() == Current() {
+	confMutex.Lock()
+	defer confMutex.Unlock()
+
+	if vDefault == currentLocked() {
 		vProfile = viper.New()
 	}
 
-	dir, err := profilesDir()
+	dir, err := profilesDirLocked()
 	if err != nil {
 		return err
 	}
@@ -274,10 +327,12 @@ func CopyToAndUse(name string) error {
 		return err
 	}
 
-	return Use(name)
+	return useLocked(name)
 }
 
 func CurrentName() string {
+	confMutex.Lock()
+	defer confMutex.Unlock()
 	if currentName == "" {
 		return "default"
 	}
@@ -297,7 +352,7 @@ func AllNonDefaultNames() []string {
 		return matches
 	}
 
-	files, err := ioutil.ReadDir(profPath)
+	files, err := os.ReadDir(profPath)
 	if err == nil {
 		for _, file := range files {
 			if file.Name() != "default" {
@@ -327,10 +382,14 @@ func Delete(name string) error {
 }
 
 func Use(name string) error {
+	confMutex.Lock()
+	defer confMutex.Unlock()
+	return useLocked(name)
+}
+
+func useLocked(name string) error {
 	// Go back to default - so no overriding profile
 	if name == "" || name == "default" {
-		confMutex.Lock()
-		defer confMutex.Unlock()
 		vProfile = nil
 		currentName = "default"
 		return nil
@@ -338,7 +397,7 @@ func Use(name string) error {
 
 	vNew := viper.New()
 
-	dir, err := profilesDir()
+	dir, err := profilesDirLocked()
 	if err != nil {
 		return err
 	}
@@ -351,7 +410,7 @@ func Use(name string) error {
 		}
 	}
 
-	if err := readConfig(vNew, dir, "termshark", false); err != nil {
+	if err := readConfigLocked(vNew, dir, "termshark", false); err != nil {
 		return err
 	}
 
