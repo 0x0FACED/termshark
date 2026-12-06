@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/pcap"
 	"github.com/0x0FACED/termshark/v2/pkg/pdmltree"
 	"github.com/charmbracelet/x/ansi"
@@ -104,6 +105,8 @@ func TestRenderBoxExactDimensions(t *testing.T) {
 	require.True(t, v.AltScreen)
 	require.Equal(t, 90, lipgloss.Width(v.Content))
 	require.Equal(t, 28, lipgloss.Height(v.Content))
+	require.Contains(t, v.Content, "termshark "+termshark.Version)
+	require.NotContains(t, v.Content, "(bubbletea)")
 }
 
 func TestTreeAndHexBidirectionalSyncAndExpansionPreservation(t *testing.T) {

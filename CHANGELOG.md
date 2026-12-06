@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-06
+
+### Added
+
+- Live capture pause and resume (`x` / `Ctrl+E`) that keeps captured packets intact and appends newly captured packets on resume.
+- Side-by-side split layout `altview3` (`|`): Packet List and Hex/ASCII Bytes stacked on the left, full-height Protocol Structure on the right.
+- `:set copy-command` without arguments prints the current effective clipboard command, source, and timeout.
+- Bounded shutdown guard (`lifecycle.Tracker.WaitTimeout` in `cmd/termshark`) plus regression tests across `pkg/system`, `pkg/lifecycle`, `pkg/pcap`, and `ui/btui`.
+
+### Changed
+
+- Display `termshark <version>` instead of `termshark (bubbletea)` in the UI header.
+- Replaced `rakyll/statik` theme bundling with `//go:embed`, introduced centralized `pkg/lifecycle.Tracker` and explicit `RunOptions` wiring in place of package-global WaitGroups/configs, decomposed `cmd/termshark`, root `termshark`, and `pkg/pcap/loader`, renamed `I*`-prefixed interfaces to idiomatic Go names, and enabled `-race` checks in CI.
+
+### Removed
+
+- Removed the legacy `gowid`/`tcell` UI frontend, obsolete widgets, unused dependencies, and dead code.
+
+### Fixed
+
+- Fixed live capture stalls around ~80k packets and hangs on `"Pausing capture..."` by skipping `tshark` fallback in `DumpcapExt` when the capture child exits by signal, registering OS signals only for the interactive UI process, cancelling slow Stage-2 PDML decodes on pause, draining `tail`/`psml` cleanly on normal and abnormal exits, and making `PacketTable.SyncFromLoader` incremental with an O(1) no-op fast path.
+- Fixed packet structure staying stuck on `"Loading packet structure..."` when disabling `AutoScroll` (`a`) during live capture, and improved multi-source/reassembled `tshark -x` hex parsing to avoid false `"Packet bytes unavailable"`.
+- Fixed races across PSML/tail/stage-2 cancellation, `profiles` config access, and `Command.Start()` failure stderr pipe cleanup; aborted the exit drain timer on context cancellation so `ZZ`/quit returns control to the shell promptly.
+
 ## [2.6.0] - 2026-12-06
 
 ### Added
@@ -221,7 +245,8 @@ termshark -i eth0 --tty=/dev/pts/5
 
 - Initial release.
 
-[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/0x0FACED/termshark/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/0x0FACED/termshark/releases/tag/v2.6.1
 [2.6.0]: https://github.com/0x0FACED/termshark/releases/tag/v2.6.0
 [2.5.0]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0
 [2.5.0-rc.2]: https://github.com/0x0FACED/termshark/releases/tag/v2.5.0-rc.2

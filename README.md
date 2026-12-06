@@ -8,9 +8,9 @@
 
 Inspect `.pcap`/`.pcapng` files, sniff live network interfaces, filter traffic with Wireshark display filters, and follow TCP/UDP streams — locally or over SSH, without copying multi-gigabyte captures back to your desktop.
 
-**v2.6.0 is out now!** Built around a modern **Bubble Tea v2** terminal UI with built-in color themes, an interactive interface picker, a floating Command Palette, and Vim-style visual packet copying. See the [Changelog](CHANGELOG.md) for everything new.
+**v2.6.1 is out now!** Built around a modern **Bubble Tea v2** terminal UI with built-in color themes, an interactive interface picker, a floating Command Palette, and Vim-style visual packet copying. See the [Changelog](CHANGELOG.md) for everything new.
 
-![Termshark v2.6.0 Demo](docs/images/demo.gif)
+![Termshark Demo](docs/images/demo.gif)
 
 ---
 
@@ -59,10 +59,10 @@ Install the latest release into `~/.local/bin` without `sudo` (automatically ver
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh
 ```
 
-Install a specific version (for example `v2.6.0`) or choose a custom install directory:
+Install a specific version (for example `v2.6.1`) or choose a custom install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.6.0
+curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --version v2.6.1
 curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.sh | sh -s -- --dir ~/bin
 ```
 
@@ -71,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/0x0FACED/termshark/master/install.s
 Download the `.zip` build from [GitHub Releases](https://github.com/0x0FACED/termshark/releases) (with SHA-256 verification against `checksums.txt`):
 
 ```powershell
-$ver = "2.6.0"
+$ver = "2.6.1"
 $zip = "termshark_${ver}_windows_x64.zip"
 $base = "https://github.com/0x0FACED/termshark/releases/download/v${ver}"
 Invoke-WebRequest "$base/$zip" -OutFile $zip

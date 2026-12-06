@@ -1421,7 +1421,11 @@ func (m *Model) renderBox(title, body string, totalW, bodyH int, focused bool, c
 }
 
 func (m *Model) renderHeader(width int) string {
-	parts := []string{"termshark (bubbletea)"}
+	headerTitle := "termshark"
+	if termshark.Version != "" {
+		headerTitle = fmt.Sprintf("termshark %s", termshark.Version)
+	}
+	parts := []string{headerTitle}
 	if m.SourceLabel != "" {
 		parts = append(parts, m.SourceLabel)
 	}
