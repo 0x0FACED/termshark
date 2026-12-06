@@ -1068,3 +1068,71 @@ func TestHexdumpParserHandlesMultiSourceReassembledPackets(t *testing.T) {
 	require.Equal(t, []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}, ce.Pcap[1])
 	require.Equal(t, []byte{0xde, 0xad, 0xbe, 0xef}, ce.Pcap[2])
 }
+
+func TestLiveUnexpectedIfaceExitDrainsAndStopsOrphanedTailAndPsml(t *testing.T) {
+	tmpFile := filepath.Join(t.TempDir(), "orphan.pcap")
+
+	ifaceCmd := newBlockingCommand("iface-crash", "", 601)
+	ifaceCmd.waitErr = errors.New("capture exited unexpectedly")
+	tailCmd := newBlockingCommand("tail-orphan", "", 602)
+	tailCmd.waitErr = errors.New("tail killed")
+	psmlCmd := newBlockingCommand("psml-orphan", "", 603)
+	psmlCmd.waitErr = errors.New("psml killed")
+
+	tailReady := make(chan io.Writer, 1)
+	wrappedTail := &tailWriterCmd{
+		fakeCommand: tailCmd,
+		onSetStdout: func(w io.Writer) {
+			tailReady <- w
+		},
+	}
+
+	h := newFaultLoader(t, &faultCommands{
+		iface: func([]string, string, string) BasicCommand { return ifaceCmd },
+		tail:  func(string) TailCommand { return wrappedTail },
+		psml:  func(interface{}, string) PcapCommand { return psmlCmd },
+	})
+
+	cb := newFaultCallbacks(PsmlCode)
+	require.NoError(t, h.LoadInterfaces([]PacketSource{InterfaceSource{Iface: "eth0"}}, "", "", tmpFile, cb))
+
+	var tailPipe io.Writer
+	select {
+	case tailPipe = <-tailReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for tail SetStdout")
+	}
+
+	// Simulate live capture creating tmpFile data so waitForFileData unblocks and tail starts,
+	// while reading fewer bytes ("partial") than the 64-byte file size before iface crashes.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(tmpFile)
+		return err == nil
+	}, 2*time.Second, 5*time.Millisecond)
+	require.NoError(t, os.WriteFile(tmpFile, make([]byte, 64), 0644))
+
+	go func() {
+		_, _ = io.WriteString(psmlCmd.pw, `<psml><structure><section>No.</section><section>Info</section></structure>`)
+	}()
+
+	require.Eventually(t, func() bool {
+		started, _, _, _ := tailCmd.snapshot()
+		return started
+	}, 2*time.Second, 5*time.Millisecond)
+
+	_, _ = tailPipe.Write([]byte("partial"))
+	_ = ifaceCmd.Kill()
+
+	// The 600ms drain timeout should kill tail & psml cleanly even though read != written.
+	h.pump(t, "unexpected iface crash drain", cb.done, h.ops)
+
+	select {
+	case <-tailCmd.waitCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tail process stayed orphaned after unexpected iface termination")
+	}
+	_, _, tailKilled, _ := tailCmd.snapshot()
+	_, _, psmlKilled, _ := psmlCmd.snapshot()
+	require.True(t, tailKilled)
+	require.True(t, psmlKilled)
+}

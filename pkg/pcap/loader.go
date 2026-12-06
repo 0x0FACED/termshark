@@ -97,7 +97,7 @@ func (p *ParentLoader) TailStoppedDeliberately() bool {
 }
 
 func (p *ParentLoader) LoadWasCancelled() bool {
-	return p.loadWasCancelled
+	return p.loadWasCancelled.Load()
 }
 
 func (p *ParentLoader) Commands() LoaderCmds {
@@ -114,8 +114,14 @@ func (p *ParentLoader) MainRun(fn func()) {
 
 func (p *ParentLoader) stopTail() {
 	atomic.StoreUint32(&p.tailStoppedDeliberately, 1)
-	if p.tailCancelFn != nil {
-		p.tailCancelFn()
+	if p.PsmlLoader == nil {
+		return
+	}
+	p.PsmlLoader.cancelMu.Lock()
+	cancelFn := p.tailCancelFn
+	p.PsmlLoader.cancelMu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
@@ -189,11 +195,12 @@ func (c *ParentLoader) StopLoadPsmlAndIface(cb interface{}) {
 	log.Infof("Requested stop psml + iface")
 
 	atomic.StoreUint32(&c.psmlStoppedDeliberately, 1)
-	c.loadWasCancelled = true
+	c.loadWasCancelled.Store(true)
 
 	c.stopTail()
 	c.stopLoadPsml()
 	c.stopLoadIface()
+	c.stopLoadPdml()
 }
 
 // PauseInterfaces gracefully stops the live capture child so buffered packets
@@ -207,8 +214,9 @@ func (c *ParentLoader) PauseInterfaces(cb interface{}) {
 	}
 
 	atomic.StoreUint32(&c.psmlStoppedDeliberately, 1)
-	c.loadWasCancelled = true
+	c.loadWasCancelled.Store(true)
 	atomic.StoreUint32(&c.InterfaceLoader.gracefulStop, 1)
+	c.stopLoadPdml()
 	c.stopLoadIface()
 }
 
@@ -270,7 +278,7 @@ func (c *PacketLoader) ClearPcap(cb interface{}) {
 	startIfaceAgain := false
 
 	if c.InterfaceLoader != nil {
-		if !c.loadWasCancelled {
+		if !c.loadWasCancelled.Load() {
 			startIfaceAgain = true
 			for _, psrc := range c.psrcs {
 				startIfaceAgain = startIfaceAgain && CanRestart(psrc)
@@ -280,14 +288,14 @@ func (c *PacketLoader) ClearPcap(cb interface{}) {
 	}
 
 	if !startIfaceAgain {
-		c.loadWasCancelled = true
+		c.loadWasCancelled.Store(true)
 	}
 	c.stopTail()
 	c.stopLoadPsml()
 	c.stopLoadPdml()
 
 	OpsChan <- func() {
-		c.loadWasCancelled = false
+		c.loadWasCancelled.Store(false)
 		c.RenewPsmlLoader()
 		c.RenewPdmlLoader()
 
@@ -354,7 +362,7 @@ func (c *PacketLoader) ResumeInterfaces(psrcs []PacketSource, captureFilter stri
 			return
 		}
 
-		c.loadWasCancelled = false
+		c.loadWasCancelled.Store(false)
 		atomic.StoreUint32(&c.psmlStoppedDeliberately, 0)
 		atomic.StoreUint32(&c.tailStoppedDeliberately, 0)
 		c.RenewPsmlLoaderKeepingData()

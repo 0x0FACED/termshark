@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
@@ -155,7 +156,7 @@ type ParentLoader struct {
 	mainCtx      context.Context
 	mainCancelFn context.CancelFunc
 
-	loadWasCancelled bool
+	loadWasCancelled atomic.Bool
 
 	runner MainRunner
 	opt    Options
@@ -196,6 +197,7 @@ type PsmlLoader struct {
 
 	psmlStoppedDeliberately uint32
 
+	cancelMu     sync.Mutex
 	psmlCtx      context.Context
 	psmlCancelFn context.CancelFunc
 	tailCtx      context.Context

@@ -681,7 +681,7 @@ func (m *Model) handleLoaderEvent(ev loaderEventMsg) {
 			m.ifaceLoading = false
 		}
 		suppress := profiles.ConfBool("main.suppress-tshark-errors", true)
-		if ev.code&pcap.IfaceCode != 0 || !suppress {
+		if ev.code&pcap.IfaceCode != 0 || (ev.code&pcap.PsmlCode != 0 && m.isInterfaceSource()) || !suppress {
 			m.ErrorText = formatLoaderError(ev.err)
 		}
 		if ev.code&pcap.PdmlCode != 0 {
@@ -816,6 +816,9 @@ func (m *Model) processPdmlRequests() {
 	if m.Loader.PdmlLoader.IsLoading() {
 		req := m.cacheReqs[0]
 		if !req.CancelCurrent || m.Loader.PdmlLoader.LoadingRow() == req.Row {
+			return
+		}
+		if m.Table.AutoScroll && m.isInterfaceSource() && !m.captureStopped {
 			return
 		}
 	}
@@ -1645,21 +1648,17 @@ func (m *Model) checkPipeTransition() {
 		m.wasLoadingAnything = false
 		return
 	}
-	nowLoading := m.Loader.LoadingAnything()
-	if nowLoading {
-		if m.Loader.InterfaceLoader != nil && m.Loader.InterfaceLoader.IsLoading() {
-			m.ifaceLoading = true
-		}
-	} else {
-		m.ifaceLoading = false
-		if m.wasLoadingAnything {
-			m.Loader.TurnOffPipe()
-			if m.captureStopped && len(m.Table.Rows) > 0 {
-				m.StatusText = fmt.Sprintf("Capture stopped (%d packets)", len(m.Table.Rows))
-			}
+	ifaceLoading := m.Loader.InterfaceLoader != nil && m.Loader.InterfaceLoader.IsLoading()
+	psmlLoading := m.Loader.PsmlLoader != nil && m.Loader.PsmlLoader.IsLoading()
+	m.ifaceLoading = ifaceLoading
+	pipeLoading := ifaceLoading || psmlLoading
+	if !pipeLoading && m.wasLoadingAnything {
+		m.Loader.TurnOffPipe()
+		if m.captureStopped && len(m.Table.Rows) > 0 {
+			m.StatusText = fmt.Sprintf("Capture stopped (%d packets)", len(m.Table.Rows))
 		}
 	}
-	m.wasLoadingAnything = nowLoading
+	m.wasLoadingAnything = pipeLoading
 }
 
 func (m *Model) activePcapFile() string {

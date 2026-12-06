@@ -6,6 +6,7 @@ package lifecycle
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -44,4 +45,22 @@ func TestTrackerNilFnNoOp(t *testing.T) {
 	tr.Go(nil)
 	require.Equal(t, 0, tr.Active())
 	tr.Wait()
+}
+
+func TestTrackerWaitTimeout(t *testing.T) {
+	var nilTr *Tracker
+	require.True(t, nilTr.WaitTimeout(10*time.Millisecond))
+
+	tr := New()
+	release := make(chan struct{})
+	tr.Go(func() {
+		<-release
+	})
+
+	require.False(t, tr.WaitTimeout(25*time.Millisecond))
+	require.Equal(t, 1, tr.Active())
+
+	close(release)
+	require.True(t, tr.WaitTimeout(time.Second))
+	require.Equal(t, 0, tr.Active())
 }

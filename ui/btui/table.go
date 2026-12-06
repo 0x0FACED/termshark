@@ -29,6 +29,8 @@ type PacketTable struct {
 	Offset     int
 	AutoScroll bool
 	Message    string
+
+	lastLoader *pcap.PsmlLoader
 }
 
 func NewPacketTable(autoScroll bool) PacketTable {
@@ -48,6 +50,7 @@ func (t *PacketTable) Clear(msg string) {
 	t.Selected = 0
 	t.Offset = 0
 	t.Message = msg
+	t.lastLoader = nil
 }
 
 // OriginalRow maps a visual table row index to the underlying PSML load row index.
@@ -86,44 +89,75 @@ func (t *PacketTable) SyncFromLoader(loader *pcap.PacketLoader, viewHeight int) 
 	prevCount := len(t.Rows)
 
 	loader.PsmlLoader.Lock()
-	headers := append([]string(nil), loader.PsmlHeaders()...)
+	rawHeaders := loader.PsmlHeaders()
 	rawRows := loader.PsmlData()
+	n := len(rawRows)
+	sameLoader := t.lastLoader == loader.PsmlLoader
+	if sameLoader && n == prevCount && len(rawHeaders) == len(t.Headers) {
+		loader.PsmlLoader.Unlock()
+		if n > 0 && t.AutoScroll && t.SortCol < 0 {
+			t.Selected = n - 1
+		}
+		t.clampSelection(viewHeight)
+		return t.OriginalRow(t.Selected) != prevOrig
+	}
+
+	var headers []string
+	if !sameLoader || len(rawHeaders) != len(t.Headers) {
+		headers = append([]string(nil), rawHeaders...)
+	}
 	rawColors := loader.PsmlColors()
 	avgOpt := loader.PsmlAverageLengths()
 	rawFrames := loader.PsmlFrameNumbers()
 
-	n := len(rawRows)
-	// Shallow-copy slice headers so only newly appended rows allocate.
+	copyStart := 0
+	if sameLoader && n >= prevCount && prevCount > 0 {
+		copyStart = prevCount
+	}
+
 	if cap(t.Rows) < n {
-		t.Rows = make([][]string, n)
+		grown := make([][]string, n)
+		copy(grown, t.Rows[:copyStart])
+		t.Rows = grown
 	} else {
 		t.Rows = t.Rows[:n]
 	}
-	copy(t.Rows, rawRows)
+	copy(t.Rows[copyStart:], rawRows[copyStart:n])
 
 	if cap(t.Colors) < n {
-		t.Colors = make([]pcap.PacketColors, n)
+		grown := make([]pcap.PacketColors, n)
+		copy(grown, t.Colors[:copyStart])
+		t.Colors = grown
 	} else {
 		t.Colors = t.Colors[:n]
 	}
-	copy(t.Colors, rawColors)
+	if len(rawColors) >= n {
+		copy(t.Colors[copyStart:], rawColors[copyStart:n])
+	}
 
 	if cap(t.FrameNums) < n {
-		t.FrameNums = make([]int, n)
+		grown := make([]int, n)
+		copy(grown, t.FrameNums[:copyStart])
+		t.FrameNums = grown
 	} else {
 		t.FrameNums = t.FrameNums[:n]
 	}
 	if len(rawFrames) >= n {
-		copy(t.FrameNums, rawFrames[:n])
+		copy(t.FrameNums[copyStart:], rawFrames[copyStart:n])
 	} else {
-		copy(t.FrameNums, rawFrames)
-		for i := len(rawFrames); i < n; i++ {
+		if copyStart < len(rawFrames) {
+			copy(t.FrameNums[copyStart:], rawFrames[copyStart:])
+		}
+		for i := max(copyStart, len(rawFrames)); i < n; i++ {
 			t.FrameNums[i] = 0
 		}
 	}
+	t.lastLoader = loader.PsmlLoader
 	loader.PsmlLoader.Unlock()
 
-	t.Headers = headers
+	if headers != nil {
+		t.Headers = headers
+	}
 	if len(t.Headers) > 0 && t.ActiveCol >= len(t.Headers) {
 		t.ActiveCol = len(t.Headers) - 1
 	}

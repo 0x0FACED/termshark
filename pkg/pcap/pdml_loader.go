@@ -40,14 +40,22 @@ func (c *PdmlLoader) LoadingRow() int {
 }
 
 func (p *PdmlLoader) stopLoadPdml() {
-	if p.stage2CancelFn != nil {
-		p.stage2CancelFn()
+	if p == nil {
+		return
+	}
+	p.Lock()
+	cancelFn := p.stage2CancelFn
+	p.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
 func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps pdmlLoaderEnv, cb interface{}) {
 	stage2Ctx, cancel := context.WithCancel(ps.Context())
+	c.Lock()
 	c.stage2CancelFn = cancel
+	c.Unlock()
 
 	c.state = Loading
 	c.rowCurrentlyLoading = row
@@ -78,7 +86,9 @@ func (c *PdmlLoader) loadPcapSync(row int, visible bool, ps pdmlLoaderEnv, cb in
 				close(p.Stage2FinishedChan)
 				p.state = NotLoading
 				p.rowCurrentlyLoading = -1
+				p.Lock()
 				p.stage2CancelFn = nil
+				p.Unlock()
 				HandleEnd(PdmlCode, cb)
 			})
 		}(c)

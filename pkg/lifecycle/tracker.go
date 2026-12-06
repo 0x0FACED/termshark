@@ -8,6 +8,7 @@ package lifecycle
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Tracker tracks active background goroutines so callers can wait for clean
@@ -76,6 +77,35 @@ func (t *Tracker) Wait() {
 		return
 	}
 	t.wg.Wait()
+}
+
+// WaitTimeout waits up to timeout for all tracked goroutines to finish and
+// reports whether all tracked goroutines completed before the deadline.
+func (t *Tracker) WaitTimeout(timeout time.Duration) bool {
+	if t == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		t.wg.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // Active returns the current number of tracked goroutines.

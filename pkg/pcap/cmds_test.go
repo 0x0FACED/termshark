@@ -4,10 +4,13 @@
 package pcap
 
 import (
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
+	"github.com/0x0FACED/termshark/v2/pkg/lifecycle"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,4 +50,15 @@ func TestCommandsDecodeAsAndProfileConsistency(t *testing.T) {
 		require.Contains(t, args, "-C", "%s missing -C", name)
 		require.Contains(t, args, "custom-ws-prof", "%s missing wireshark profile", name)
 	}
+}
+
+func TestCommandStartFailureClosesSummaryPipe(t *testing.T) {
+	tr := lifecycle.New()
+	cmd := &Command{
+		Cmd:     exec.Command(filepath.Join(t.TempDir(), "does-not-exist")),
+		Tracker: tr,
+	}
+
+	require.Error(t, cmd.Start())
+	require.True(t, tr.WaitTimeout(time.Second), "summary reader goroutine must exit when Start fails")
 }

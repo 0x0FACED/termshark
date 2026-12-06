@@ -75,6 +75,10 @@ func (c *Command) Start() error {
 	c.Cmd.Stderr = io.MultiWriter(pw, termshark.ErrLogger("cmd", c.Path))
 	c.PutInNewGroupOnUnix()
 	res := c.Cmd.Start()
+	if res != nil {
+		_ = pw.Close()
+		c.summaryWriter = nil
+	}
 	return res
 }
 

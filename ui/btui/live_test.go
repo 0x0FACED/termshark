@@ -362,7 +362,11 @@ func (s *stagedLiveCmds) Pdml(string, string) pcap.PcapCommand {
 	}
 	return newBlockingLiveCmd("mock-pdml-2", 404, func(c *liveFakeCmd) error {
 		go func() {
-			<-s.pdmlGate
+			select {
+			case <-s.pdmlGate:
+			case <-c.killCh:
+				return
+			}
 			_, _ = io.WriteString(c.pw, s.pdmlXML2)
 			_ = c.pw.Close()
 			_ = c.Kill()
@@ -647,4 +651,157 @@ func TestLivePauseAndResumeWithXPreservesPacketsAndAppendsNewOnes(t *testing.T) 
 	require.Equal(t, "Pkt 2", m.Table.Rows[1][0])
 	require.Equal(t, "Pkt 3", m.Table.Rows[2][0])
 	require.Equal(t, []int{1, 2, 3}, m.Table.FrameNums)
+}
+
+func TestLivePauseWithBlockedPDMLCancelsStage2AndUpdatesStatus(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+
+	workers, opsCh := setupTrackerOps(t, 32)
+
+	cmds := &stagedLiveCmds{
+		pdmlGate: make(chan struct{}),
+		pdmlXML1: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet></pdml>`,
+		pdmlXML2: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet><packet><proto name="tcp" showname="TCP Packet 2" pos="0" size="4"></proto></packet></pdml>`,
+		hexOut1:  "0000  45 00 00 01  E...\n\n",
+		hexOut2:  "0000  45 00 00 01  E...\n\n0000  45 00 00 02  E...\n\n",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	m := NewModel(ctx, RunOptions{
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "eth0"}},
+		IfaceTmpFile: filepath.Join(t.TempDir(), "pause_blocked_pdml.pcap"),
+		AutoScroll:   true,
+		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
+		OpsChan:      opsCh,
+	})
+	defer m.Close()
+
+	step := 0
+	var statuses []string
+	drv := &funcDriver{
+		inner: m,
+		onUpdate: func(msg tea.Msg, cmd tea.Cmd) tea.Cmd {
+			switch step {
+			case 0:
+				if len(m.Table.Rows) == 1 && m.loadedPdmlDone {
+					step = 1
+					_, _ = io.WriteString(cmds.psmlPW, `<packet><section>2</section><section>TCP New</section></packet>`)
+				}
+			case 1:
+				if len(m.Table.Rows) == 2 && m.Loader.PdmlLoader.IsLoading() {
+					step = 2
+					return tea.Batch(cmd, func() tea.Msg {
+						return tea.KeyPressMsg{Code: 'x', Text: "x"}
+					})
+				}
+			case 2:
+				statuses = append(statuses, m.StatusText)
+				if !m.isCapturingOrLoading() && m.captureStopped && strings.HasPrefix(m.StatusText, "Capture stopped") {
+					step = 3
+					return tea.Quit
+				}
+			}
+			return cmd
+		},
+	}
+
+	p := tea.NewProgram(
+		drv,
+		tea.WithContext(ctx),
+		tea.WithoutRenderer(),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+		tea.WithWindowSize(120, 32),
+	)
+	_, err := p.Run()
+	require.NoError(t, err)
+	require.Equal(t, 3, step)
+	require.Contains(t, statuses, "Capture stopped (2 packets)")
+	require.GreaterOrEqual(t, cmds.pdmlCalls.Load(), int32(2))
+}
+
+func TestSyncFromLoaderIncrementalAndNoOpFastPath(t *testing.T) {
+	workers, _ := setupTrackerOps(t, 4)
+	loader := &pcap.PacketLoader{
+		ParentLoader: pcap.NewPcapLoader(&liveMockLoaderCmds{}, newRunner(context.Background()), pcap.Options{Tracker: workers}),
+	}
+	defer loader.CloseMain()
+
+	loader.RenewPsmlLoader()
+
+	tbl := NewPacketTable(true)
+	require.False(t, tbl.SyncFromLoader(loader, 10))
+	require.Equal(t, loader.PsmlLoader, tbl.lastLoader)
+	require.False(t, tbl.SyncFromLoader(loader, 10))
+}
+
+func TestLiveQuitWithZZWhileBlockedExitsPromptly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_DATA_HOME", home)
+
+	workers, opsCh := setupTrackerOps(t, 32)
+	cmds := &stagedLiveCmds{
+		pdmlGate: make(chan struct{}),
+		pdmlXML1: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet></pdml>`,
+		pdmlXML2: `<pdml><packet><proto name="frame" showname="Frame 1" pos="0" size="4"></proto></packet><packet><proto name="tcp" showname="TCP Packet 2" pos="0" size="4"></proto></packet></pdml>`,
+		hexOut1:  "0000  45 00 00 01  E...\n\n",
+		hexOut2:  "0000  45 00 00 01  E...\n\n0000  45 00 00 02  E...\n\n",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	m := NewModel(ctx, RunOptions{
+		IfaceSources: []pcap.PacketSource{pcap.InterfaceSource{Iface: "eth0"}},
+		IfaceTmpFile: filepath.Join(t.TempDir(), "zz_quit_blocked.pcap"),
+		AutoScroll:   true,
+		Cmds:         cmds,
+		Opts:         pcap.Options{Tracker: workers},
+		OpsChan:      opsCh,
+	})
+	defer m.Close()
+
+	step := 0
+	drv := &funcDriver{
+		inner: m,
+		onUpdate: func(msg tea.Msg, cmd tea.Cmd) tea.Cmd {
+			switch step {
+			case 0:
+				if len(m.Table.Rows) >= 1 && m.isCapturingOrLoading() {
+					step = 1
+					return tea.Batch(cmd, func() tea.Msg { return tea.KeyPressMsg{Code: 'x', Text: "x"} })
+				}
+			case 1:
+				step = 2
+				return tea.Batch(cmd, func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} })
+			case 2:
+				step = 3
+				return tea.Batch(cmd, func() tea.Msg { return tea.KeyPressMsg{Code: 'Z', Text: "Z"} })
+			}
+			return cmd
+		},
+	}
+
+	p := tea.NewProgram(
+		drv,
+		tea.WithContext(ctx),
+		tea.WithoutRenderer(),
+		tea.WithInput(nil),
+		tea.WithOutput(io.Discard),
+		tea.WithWindowSize(120, 32),
+	)
+	_, err := p.Run()
+	require.NoError(t, err)
+	require.Equal(t, 3, step)
+	require.True(t, workers.WaitTimeout(2*time.Second), "ZZ quit must unwind live loaders promptly")
 }

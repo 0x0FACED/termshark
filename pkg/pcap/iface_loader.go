@@ -22,8 +22,14 @@ func (c *ParentLoader) RenewIfaceLoader() {
 }
 
 func (i *InterfaceLoader) stopLoadIface() {
-	if i != nil && i.ifaceCancelFn != nil {
-		i.ifaceCancelFn()
+	if i == nil {
+		return
+	}
+	i.Lock()
+	cancelFn := i.ifaceCancelFn
+	i.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
@@ -32,9 +38,11 @@ func (c *InterfaceLoader) IsLoading() bool {
 }
 
 func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
+	i.Lock()
 	i.totalFifoBytesWritten = optInt64{}
-
-	i.ifaceCtx, i.ifaceCancelFn = context.WithCancel(e.Context())
+	ifaceCtx, ifaceCancelFn := context.WithCancel(e.Context())
+	i.ifaceCtx, i.ifaceCancelFn = ifaceCtx, ifaceCancelFn
+	i.Unlock()
 
 	log.Infof("Starting Iface command: %v", i.ifaceCmd)
 
@@ -51,7 +59,7 @@ func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
 	var fwd *segmentForwarder
 	if i.segmentFile != "" {
 		var fwdErr error
-		fwd, fwdErr = startSegmentForwarder(i.ifaceCtx, e.InterfaceFile(), i.segmentFile)
+		fwd, fwdErr = startSegmentForwarder(ifaceCtx, e.InterfaceFile(), i.segmentFile)
 		if fwdErr != nil {
 			HandleError(IfaceCode, fmt.Errorf("Error resuming capture into %s: %v", e.InterfaceFile(), fwdErr), cb)
 			return
@@ -72,6 +80,9 @@ func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
 
 	ifaceTermChan := make(chan error)
 	i.state = Loading
+	e.MainRun(func() {
+		HandleBegin(IfaceCode, cb)
+	})
 
 	log.Infof("Started Iface command %v with pid %d", i.ifaceCmd, i.ifaceCmd.Pid())
 
@@ -89,11 +100,14 @@ func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
 
 			e.MainRun(func() {
 				i.state = NotLoading
+				i.Lock()
 				i.ifaceCancelFn = nil
+				i.Unlock()
+				HandleEnd(IfaceCode, cb)
 			})
 		}()
 
-		cancelledChan := i.ifaceCtx.Done()
+		cancelledChan := ifaceCtx.Done()
 		mainDoneChan := e.Context().Done()
 		state := NotStarted
 
@@ -181,12 +195,13 @@ func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
 			fwd.StopAndFlush()
 		}
 
-		fi, err := os.Stat(e.InterfaceFile())
+		termErr := err
+		fi, statErr := os.Stat(e.InterfaceFile())
 		i.Lock()
-		if err != nil {
-			log.Warn(err)
-			if i.fifoError == nil && !os.IsNotExist(err) {
-				i.fifoError = err
+		if statErr != nil {
+			log.Warn(statErr)
+			if i.fifoError == nil && !os.IsNotExist(statErr) {
+				i.fifoError = statErr
 			}
 		} else {
 			i.totalFifoBytesWritten = someInt64(fi.Size())
@@ -194,24 +209,23 @@ func (i *InterfaceLoader) loadIfacesSync(e ifaceLoaderEnv, cb interface{}) {
 		hasFifoRead := !i.totalFifoBytesRead.isNone()
 		i.Unlock()
 
-		if atomic.LoadUint32(&i.gracefulStop) != 0 {
-			if err != nil || fi.Size() == 0 || !hasFifoRead {
-				e.MainRun(func() {
-					e.stopTailAndPsml()
-				})
+		if atomic.LoadUint32(&i.gracefulStop) != 0 || termErr != nil {
+			if e.Context().Err() != nil || statErr != nil || fi.Size() == 0 || !hasFifoRead {
+				e.stopTailAndPsml()
 				return
 			}
 			i.checkAllBytesRead(e, cb)
 			if psmlDone := e.PsmlDoneChan(); psmlDone != nil {
+				ctxDone := e.Context().Done()
 				e.Tracker().Go(func() {
 					t := time.NewTimer(600 * time.Millisecond)
 					defer t.Stop()
 					select {
 					case <-psmlDone:
+					case <-ctxDone:
+						e.stopTailAndPsml()
 					case <-t.C:
-						e.MainRun(func() {
-							e.stopTailAndPsml()
-						})
+						e.stopTailAndPsml()
 					}
 				})
 			}
@@ -229,7 +243,7 @@ func (i *InterfaceLoader) checkAllBytesRead(e tailStopper, cb interface{}) {
 	i.Lock()
 	cancel := false
 	if !i.totalFifoBytesWritten.isNone() && !i.totalFifoBytesRead.isNone() {
-		if i.totalFifoBytesRead.value() == i.totalFifoBytesWritten.value() {
+		if i.totalFifoBytesRead.value() >= i.totalFifoBytesWritten.value() {
 			cancel = true
 		}
 	}

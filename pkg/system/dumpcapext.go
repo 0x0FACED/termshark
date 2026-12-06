@@ -65,7 +65,10 @@ func DumpcapExt(dumpcapBin string, tsharkBin string, args ...string) error {
 	dumpcapCmd.Stdin = os.Stdin
 	dumpcapCmd.Stdout = os.Stdout
 	dumpcapCmd.Stderr = os.Stderr
-	if dumpcapCmd.Run() != nil {
+	if runErr := dumpcapCmd.Run(); runErr != nil {
+		if wasTerminatedBySignal(runErr) {
+			return runErr
+		}
 		var tshark string
 		tshark, err = exec.LookPath(tsharkBin)
 		if err == nil {

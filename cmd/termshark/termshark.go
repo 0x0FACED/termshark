@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/0x0FACED/termshark/v2"
 	"github.com/0x0FACED/termshark/v2/configs/profiles"
@@ -30,18 +31,19 @@ func debugListenAddr() string {
 	return profiles.ConfString("main.debug-addr", "127.0.0.1:6060")
 }
 
+const shutdownWaitTimeout = 2 * time.Second
+
 func main() {
 	tracker := lifecycle.New()
 	res := cmain(tracker)
-	tracker.Wait()
+	if !tracker.WaitTimeout(shutdownWaitTimeout) {
+		log.Warnf("Timed out waiting for %d background worker(s) during shutdown", tracker.Active())
+	}
 	os.Exit(res)
 }
 
 func cmain(tracker *lifecycle.Tracker) int {
 	startedSuccessfully := false
-
-	sigChan := make(chan os.Signal, 100)
-	system.RegisterForSignals(sigChan)
 
 	cacheDir := termshark.CacheDir()
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
@@ -108,6 +110,10 @@ func cmain(tracker *lifecycle.Tracker) int {
 	if handled, code := handleCLIInfoFlags(opts, tmFlags); handled {
 		return code
 	}
+
+	// Register signals only for the interactive UI process, after passthru/capture-mode/tail.
+	sigChan := make(chan os.Signal, 100)
+	system.RegisterForSignals(sigChan)
 
 	usetty, err := resolveTTY(opts)
 	if err != nil {

@@ -201,8 +201,12 @@ OuterLoop:
 }
 
 func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e psmlLoaderEnv, cb interface{}) {
-	p.psmlCtx, p.psmlCancelFn = context.WithCancel(e.Context())
-	p.tailCtx, p.tailCancelFn = context.WithCancel(e.Context())
+	psmlCtx, psmlCancelFn := context.WithCancel(e.Context())
+	tailCtx, tailCancelFn := context.WithCancel(e.Context())
+	p.cancelMu.Lock()
+	p.psmlCtx, p.psmlCancelFn = psmlCtx, psmlCancelFn
+	p.tailCtx, p.tailCancelFn = tailCtx, tailCancelFn
+	p.cancelMu.Unlock()
 
 	intPsmlCtx, intPsmlCancelFn := context.WithCancel(context.Background())
 
@@ -235,7 +239,10 @@ func (p *PsmlLoader) loadPsmlSync(iloader *InterfaceLoader, e psmlLoaderEnv, cb 
 
 			e.MainRun(func() {
 				p.state = NotLoading
+				p.cancelMu.Lock()
 				p.psmlCancelFn = nil
+				p.tailCancelFn = nil
+				p.cancelMu.Unlock()
 				HandleEnd(PsmlCode, cb)
 			})
 		}(p.PsmlFinishedChan)
@@ -706,9 +713,15 @@ func (p *PsmlLoader) PacketsPerLoad() int {
 }
 
 func (p *PsmlLoader) stopLoadPsml() {
+	if p == nil {
+		return
+	}
 	atomic.StoreUint32(&p.psmlStoppedDeliberately, 1)
-	if p.psmlCancelFn != nil {
-		p.psmlCancelFn()
+	p.cancelMu.Lock()
+	cancelFn := p.psmlCancelFn
+	p.cancelMu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
